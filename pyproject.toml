@@ -1,74 +1,243 @@
 [build-system]
-requires = ["hatchling>=1.27,<2"]
-build-backend = "hatchling.build"
+requires = [
+    "setuptools>=75.0",
+    "wheel>=0.45",
+]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "rose-x"
 version = "0.1.0"
-description = "ROSE X: a modern MissRose-style Telegram group management bot"
+description = "Advanced Telegram group-management and moderation bot built with Vekgram."
 readme = "README.md"
-requires-python = ">=3.12,<3.14"
-license = { text = "Proprietary" }
+requires-python = ">=3.12,<3.13"
+
 authors = [
-    { name = "ROSE X" }
+    { name = "ROSE X" },
 ]
+
+keywords = [
+    "telegram",
+    "telegram-bot",
+    "moderation",
+    "group-management",
+    "vekgram",
+    "captcha",
+    "federations",
+]
+
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Framework :: AsyncIO",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Communications :: Chat",
+]
+
 dependencies = [
-    "Vekgram==4.1.0",
-    "SQLAlchemy>=2.0,<3",
-    "asyncpg>=0.30,<1",
-    "alembic>=1.14,<2",
-    "redis>=5,<6",
-    "pydantic>=2.10,<3",
-    "pydantic-settings>=2.7,<3",
-    "structlog>=24,<26",
-    "fastapi>=0.115,<1",
-    "uvicorn[standard]>=0.32,<1",
-    "Pillow>=11,<12",
-    "itsdangerous>=2.2,<3"
+    "vekgram==4.1.0",
+    "SQLAlchemy[asyncio]>=2.0.36,<3.0",
+    "greenlet>=3.1.1,<4.0",
+    "asyncpg>=0.30.0,<1.0",
+    "alembic>=1.14.0,<2.0",
+    "redis>=5.2.1,<6.0",
+    "pydantic>=2.10.0,<3.0",
+    "pydantic-settings>=2.7.0,<3.0",
+    "python-dotenv>=1.0.1,<2.0",
+    "structlog>=24.4.0,<26.0",
+    "Pillow>=11.0.0,<12.0",
+    "fastapi>=0.115.0,<1.0",
+    "uvicorn[standard]>=0.32.0,<1.0",
+    "itsdangerous>=2.2.0,<3.0",
+    "typing-extensions>=4.12.0,<5.0",
+    "tzdata>=2024.2",
 ]
 
 [project.optional-dependencies]
-test = [
-    "aiosqlite>=0.21,<1",
-    "pytest>=9.0,<10",
-    "pytest-asyncio>=1.3,<2",
-    "pytest-cov>=7.0,<8"
-]
 dev = [
-    "rose-x[test]",
-    "mypy>=1.19,<2",
-    "ruff>=0.14,<1"
+    "pytest>=8.3.0,<10.0",
+    "pytest-asyncio>=0.25.0,<2.0",
+    "pytest-cov>=6.0.0,<8.0",
+    "pytest-mock>=3.14.0,<4.0",
+    "pytest-timeout>=2.3.1,<3.0",
+    "httpx>=0.28.0,<1.0",
+    "asgi-lifespan>=2.1.0,<3.0",
+    "fakeredis>=2.26.0,<3.0",
+    "testcontainers>=4.10.0,<5.0",
+    "ruff>=0.9.0,<1.0",
+    "mypy>=1.14.0,<2.0",
 ]
 
-[project.scripts]
-rose-x = "rosex.__main__:run"
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/rosex"]
+[tool.setuptools.packages.find]
+where = ["src"]
+include = [
+    "rosex",
+    "rosex.*",
+]
+namespaces = false
+
+[tool.setuptools.package-data]
+rosex = [
+    "py.typed",
+    "web/templates/*.html",
+    "web/templates/**/*.html",
+    "web/static/*.css",
+    "web/static/*.js",
+    "web/static/**/*",
+]
 
 [tool.pytest.ini_options]
-asyncio_mode = "auto"
+minversion = "8.3"
 testpaths = ["tests"]
-addopts = "-q --strict-markers --disable-warnings"
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = [
+    "--strict-config",
+    "--strict-markers",
+    "--showlocals",
+    "-ra",
+]
+markers = [
+    "integration: tests requiring PostgreSQL, Redis or external infrastructure",
+    "migration: Alembic upgrade and downgrade tests",
+    "telegram: mocked or live Telegram integration tests",
+    "slow: tests that take longer than normal unit tests",
+]
+filterwarnings = [
+    "error",
+    "ignore::DeprecationWarning:vekgram.*",
+]
 
 [tool.coverage.run]
 branch = true
 source = ["rosex"]
+omit = [
+    "tests/*",
+    "migrations/*",
+]
 
 [tool.coverage.report]
 show_missing = true
+skip_covered = false
+precision = 2
 fail_under = 80
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
+
+[tool.coverage.html]
+directory = "htmlcov"
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["src", "tests"]
+src = [
+    "src",
+    "tests",
+    "migrations",
+]
+extend-exclude = [
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "build",
+    "dist",
+    "htmlcov",
+]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
-ignore = ["B008"]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "ASYNC",
+    "C4",
+    "DTZ",
+    "G",
+    "ISC",
+    "LOG",
+    "PIE",
+    "PT",
+    "RET",
+    "RSE",
+    "SIM",
+    "T20",
+    "TC",
+]
+ignore = [
+    "E501",
+    "ISC001",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["rosex"]
+combine-as-imports = true
+force-sort-within-sections = true
+
+[tool.ruff.lint.per-file-ignores]
+"migrations/versions/*.py" = [
+    "E501",
+    "F401",
+]
+"tests/*.py" = [
+    "T201",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+skip-magic-trailing-comma = false
 
 [tool.mypy]
 python_version = "3.12"
-strict = true
 packages = ["rosex"]
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_return_any = true
+warn_unreachable = true
+warn_unused_configs = true
+warn_unused_ignores = true
+show_error_codes = true
+pretty = true
+
+exclude = [
+    "^migrations/",
+    "^tests/",
+]
+
+[[tool.mypy.overrides]]
+module = [
+    "vekgram.*",
+    "fakeredis.*",
+    "testcontainers.*",
+]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
