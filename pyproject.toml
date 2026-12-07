@@ -57,6 +57,9 @@ dependencies = [
     "tzdata>=2024.2",
 ]
 
+[project.scripts]
+rose-x = "rosex.__main__:run"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.0,<10.0",
