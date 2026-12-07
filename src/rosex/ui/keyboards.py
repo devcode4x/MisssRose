@@ -13,17 +13,25 @@ from vekgram.types import (
 from rosex.telegram.callbacks import encode_callback
 from rosex.ui.catalog import HelpModule
 
+# Three columns keeps every label readable on a 360px phone.
 COLUMNS = 3
-MODULES_PER_PAGE = 12
+
+# Kept for backwards compatibility with older imports and tests.
+# The help home screen no longer paginates; every module is shown at once.
+MODULES_PER_PAGE = 512
+
+# Every inline button in ROSE X uses one consistent, high-contrast style.
+STYLE = ButtonStyle.DANGER
 
 
 def separator(text: str) -> list[InlineKeyboardButton]:
     """A non-clickable section header row."""
+
     return [
         InlineKeyboardButton(
             text,
             disabled=DisabledButton(),
-            style=ButtonStyle.DEFAULT,
+            style=STYLE,
         )
     ]
 
@@ -32,18 +40,20 @@ def module_button(
     secret: str,
     module: HelpModule,
 ) -> InlineKeyboardButton:
+    """One module entry on the help home screen."""
+
     if module.is_live:
         return InlineKeyboardButton(
             module.title,
             callback_data=encode_callback(secret, "mod", module.key, "0"),
-            style=module.style,
+            style=STYLE,
             icon_custom_emoji_id=module.icon_custom_emoji_id,
         )
 
     return InlineKeyboardButton(
-        module.title,
+        f"{module.title} (soon)",
         callback_data=encode_callback(secret, "soon", module.key),
-        style=ButtonStyle.DEFAULT,
+        style=STYLE,
     )
 
 
@@ -52,206 +62,76 @@ def grid(
     modules: Sequence[HelpModule],
     columns: int = COLUMNS,
 ) -> list[list[InlineKeyboardButton]]:
-    rows: list[list[InlineKeyboardButton]] = []
+    """Lay modules out in fixed-width rows."""
 
-    for index in range(0, len(modules), columns):
-        rows.append(
-            [
-                module_button(secret, module)
-                for module in modules[index:index + columns]
-            ]
-        )
+    rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+
+    for module in modules:
+        row.append(module_button(secret, module))
+
+        if len(row) == columns:
+            rows.append(row)
+            row = []
+
+    if row:
+        rows.append(row)
 
     return rows
 
 
-def pagination_row(
-    secret: str,
-    action: str,
-    arguments: Sequence[str],
-    page: int,
-    total_pages: int,
-) -> list[InlineKeyboardButton]:
-    if total_pages <= 1:
-        return []
+def home_row(secret: str) -> list[InlineKeyboardButton]:
+    """Back-to-home navigation used by every sub-screen."""
 
-    row: list[InlineKeyboardButton] = []
-
-    if page > 0:
-        row.append(
-            InlineKeyboardButton(
-                "‹ Previous",
-                callback_data=encode_callback(
-                    secret,
-                    action,
-                    *arguments,
-                    str(page - 1),
-                ),
-            )
-        )
-
-    row.append(
+    return [
         InlineKeyboardButton(
-            f"{page + 1} / {total_pages}",
-            disabled=DisabledButton(),
-        )
-    )
-
-    if page < total_pages - 1:
-        row.append(
-            InlineKeyboardButton(
-                "Next ›",
-                callback_data=encode_callback(
-                    secret,
-                    action,
-                    *arguments,
-                    str(page + 1),
-                ),
-            )
-        )
-
-    return row
-
-
-def navigation_row(
-    secret: str,
-    *,
-    back_action: str | None = None,
-    back_arguments: Sequence[str] = (),
-    include_home: bool = True,
-) -> list[InlineKeyboardButton]:
-    row: list[InlineKeyboardButton] = []
-
-    if back_action is not None:
-        row.append(
-            InlineKeyboardButton(
-                "‹ Back",
-                callback_data=encode_callback(
-                    secret,
-                    back_action,
-                    *back_arguments,
-                ),
-            )
-        )
-
-    if include_home:
-        row.append(
-            InlineKeyboardButton(
-                "Home",
-                callback_data=encode_callback(secret, "help", "0"),
-                style=ButtonStyle.PRIMARY,
-            )
-        )
-
-    return row
-
-
-def start_keyboard(
-    secret: str,
-    bot_username: str | None,
-) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = [
-        [
-            InlineKeyboardButton(
-                "Help Menu",
-                callback_data=encode_callback(secret, "help", "0"),
-                style=ButtonStyle.PRIMARY,
-            ),
-            InlineKeyboardButton(
-                "Quick Setup",
-                callback_data=encode_callback(secret, "page", "setup"),
-                style=ButtonStyle.SUCCESS,
-            ),
-        ],
-        [
-            InlineKeyboardButton(
-                "Commands & Prefixes",
-                callback_data=encode_callback(secret, "page", "prefixes"),
-            ),
-            InlineKeyboardButton(
-                "About ROSE X",
-                callback_data=encode_callback(secret, "page", "about"),
-            ),
-        ],
+            "Back to Help",
+            callback_data=encode_callback(secret, "help", "0"),
+            style=STYLE,
+        ),
+        InlineKeyboardButton(
+            "Close",
+            callback_data=encode_callback(secret, "close"),
+            style=STYLE,
+        ),
     ]
-
-    if bot_username:
-        rows.insert(
-            0,
-            [
-                InlineKeyboardButton(
-                    "Add ROSE X to your group",
-                    url=(
-                        f"https://t.me/{bot_username}"
-                        "?startgroup=true&admin=delete_messages+restrict_members"
-                        "+invite_users+pin_messages+promote_members+change_info"
-                    ),
-                    style=ButtonStyle.PRIMARY,
-                )
-            ],
-        )
-
-    return InlineKeyboardMarkup(rows)
 
 
 def help_home_keyboard(
     secret: str,
     modules: Sequence[HelpModule],
-    page: int,
-    total_pages: int,
+    page: int = 0,
+    total_pages: int = 1,
+    *,
+    planned: Sequence[HelpModule] = (),
 ) -> InlineKeyboardMarkup:
+    """Every help module on a single screen.
+
+    `page` and `total_pages` are accepted so existing call sites and tests
+    keep working, but they are ignored: there is no pagination any more.
+    """
+
     rows: list[list[InlineKeyboardButton]] = []
-    rows.append(separator("Available modules"))
+    rows.append(separator("ROSE X Help Centre"))
     rows.extend(grid(secret, modules))
 
-    pagination = pagination_row(secret, "help", (), page, total_pages)
-    if pagination:
-        rows.append(pagination)
+    if planned:
+        rows.append(separator("Coming soon"))
+        rows.extend(grid(secret, planned))
 
     rows.append(
         [
             InlineKeyboardButton(
-                "Planned modules",
-                callback_data=encode_callback(secret, "soonlist", "0"),
+                "Language",
+                callback_data=encode_callback(secret, "lang"),
+                style=STYLE,
             ),
             InlineKeyboardButton(
-                "Docs website",
-                url="https://missrose.org/docs/",
+                "Close",
+                callback_data=encode_callback(secret, "close"),
+                style=STYLE,
             ),
         ]
-    )
-    rows.append(
-        [
-            InlineKeyboardButton(
-                "‹ Back to start",
-                callback_data=encode_callback(secret, "page", "start"),
-            )
-        ]
-    )
-
-    return InlineKeyboardMarkup(rows)
-
-
-def planned_keyboard(
-    secret: str,
-    modules: Sequence[HelpModule],
-    page: int,
-    total_pages: int,
-) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    rows.append(separator("Planned for a later release"))
-    rows.extend(grid(secret, modules))
-
-    pagination = pagination_row(secret, "soonlist", (), page, total_pages)
-    if pagination:
-        rows.append(pagination)
-
-    rows.append(
-        navigation_row(
-            secret,
-            back_action="help",
-            back_arguments=("0",),
-        )
     )
 
     return InlineKeyboardMarkup(rows)
@@ -260,118 +140,166 @@ def planned_keyboard(
 def module_keyboard(
     secret: str,
     module: HelpModule,
-    page: int,
-    total_pages: int,
+    page: int = 0,
+    total_pages: int = 1,
 ) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
+    """A module detail screen: examples plus navigation."""
 
-    pagination = pagination_row(
-        secret,
-        "mod",
-        (module.key,),
-        page,
-        total_pages,
-    )
-    if pagination:
-        rows.append(pagination)
+    rows: list[list[InlineKeyboardButton]] = [separator(module.title)]
 
     if module.examples:
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Show examples",
+                    "Worked examples",
+                    callback_data=encode_callback(secret, "ex", module.key),
+                    style=STYLE,
+                )
+            ]
+        )
+
+    rows.append(home_row(secret))
+
+    return InlineKeyboardMarkup(rows)
+
+
+def examples_keyboard(
+    secret: str,
+    module: HelpModule,
+) -> InlineKeyboardMarkup:
+    """Examples screen for one module."""
+
+    return InlineKeyboardMarkup(
+        [
+            separator(f"{module.title}: examples"),
+            [
+                InlineKeyboardButton(
+                    "Back to module",
                     callback_data=encode_callback(
                         secret,
-                        "ex",
+                        "mod",
                         module.key,
                         "0",
                     ),
-                    style=ButtonStyle.SUCCESS,
+                    style=STYLE,
                 )
-            ]
-        )
-
-    if module.source:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    "Official documentation",
-                    url=module.source,
-                )
-            ]
-        )
-
-    rows.append(
-        navigation_row(
-            secret,
-            back_action="help",
-            back_arguments=("0",),
-        )
+            ],
+            home_row(secret),
+        ]
     )
 
-    return InlineKeyboardMarkup(rows)
+
+def planned_keyboard(secret: str) -> InlineKeyboardMarkup:
+    """Screen listing modules that are not released yet."""
+
+    return InlineKeyboardMarkup([separator("Coming soon"), home_row(secret)])
 
 
-def example_keyboard(
+def start_keyboard(
     secret: str,
-    module: HelpModule,
-    index: int,
-    total: int,
-    command_text: str,
+    bot_username: str | None,
+    *,
+    in_group: bool,
 ) -> InlineKeyboardMarkup:
+    """Welcome panel buttons."""
+
     rows: list[list[InlineKeyboardButton]] = []
 
-    pagination = pagination_row(
-        secret,
-        "ex",
-        (module.key,),
-        index,
-        total,
-    )
-    if pagination:
-        rows.append(pagination)
-
-    copyable = command_text.strip()
-    if 1 <= len(copyable) <= 256:
+    if bot_username:
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Copy this command",
-                    copy_text=copyable,
-                    style=ButtonStyle.SUCCESS,
+                    "Add me to a group",
+                    url=(
+                        f"https://t.me/{bot_username}"
+                        "?startgroup=true&admin=change_info+delete_messages"
+                        "+restrict_members+invite_users+pin_messages"
+                        "+manage_topics"
+                    ),
+                    style=STYLE,
                 )
             ]
         )
 
-    rows.append(
-        navigation_row(
-            secret,
-            back_action="mod",
-            back_arguments=(module.key, "0"),
-        )
-    )
-
-    return InlineKeyboardMarkup(rows)
-
-
-def page_keyboard(secret: str, page_key: str) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-
-    if page_key != "start":
+    if in_group and bot_username:
         rows.append(
-            navigation_row(
-                secret,
-                back_action="page",
-                back_arguments=("start",),
-            )
+            [
+                InlineKeyboardButton(
+                    "Open the help menu",
+                    url=f"https://t.me/{bot_username}?start=help",
+                    style=STYLE,
+                )
+            ]
         )
     else:
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Help Menu",
+                    "Open the help menu",
                     callback_data=encode_callback(secret, "help", "0"),
-                    style=ButtonStyle.PRIMARY,
+                    style=STYLE,
+                )
+            ]
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "Language",
+                callback_data=encode_callback(secret, "lang"),
+                style=STYLE,
+            ),
+            InlineKeyboardButton(
+                "Close",
+                callback_data=encode_callback(secret, "close"),
+                style=STYLE,
+            ),
+        ]
+    )
+
+    return InlineKeyboardMarkup(rows)
+
+
+def language_keyboard(
+    secret: str,
+    languages: dict[str, str],
+    current: str,
+    *,
+    columns: int = 2,
+    show_back: bool = True,
+) -> InlineKeyboardMarkup:
+    """Every supported language on a single screen."""
+
+    rows: list[list[InlineKeyboardButton]] = [separator("Select a language")]
+    row: list[InlineKeyboardButton] = []
+
+    for code, label in languages.items():
+        marker = "• " if code == current else ""
+
+        row.append(
+            InlineKeyboardButton(
+                f"{marker}{label}",
+                callback_data=encode_callback(secret, "lset", code),
+                style=STYLE,
+            )
+        )
+
+        if len(row) == columns:
+            rows.append(row)
+            row = []
+
+    if row:
+        rows.append(row)
+
+    if show_back:
+        rows.append(home_row(secret))
+    else:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "Close",
+                    callback_data=encode_callback(secret, "close"),
+                    style=STYLE,
                 )
             ]
         )
@@ -379,37 +307,80 @@ def page_keyboard(secret: str, page_key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def chunk_modules(
-    modules: Sequence[HelpModule],
-    per_page: int = MODULES_PER_PAGE,
-) -> tuple[tuple[HelpModule, ...], ...]:
-    if not modules:
-        return ((),)
+def copy_row(secret: str, label: str, value: str) -> list[InlineKeyboardButton]:
+    """A tap-to-copy button, with a safe fallback on older clients."""
 
-    return tuple(
-        tuple(modules[index:index + per_page])
-        for index in range(0, len(modules), per_page)
-    )
+    try:
+        from vekgram.types import CopyTextButton
 
-
-def is_markup_equal(
-    first: Any,
-    second: Any,
-) -> bool:
-    """Compare two keyboards so Telegram is never asked for a no-op edit."""
-    def shape(markup: Any) -> list[list[tuple[Any, ...]]]:
-        if markup is None:
-            return []
         return [
-            [
-                (
-                    button.text,
-                    getattr(button, "callback_data", None),
-                    getattr(button, "url", None),
-                )
-                for button in row
-            ]
-            for row in markup.inline_keyboard
+            InlineKeyboardButton(
+                label,
+                copy_text=CopyTextButton(text=value),
+                style=STYLE,
+            )
+        ]
+    except Exception:
+        return [
+            InlineKeyboardButton(
+                label,
+                callback_data=encode_callback(secret, "nop"),
+                style=STYLE,
+            )
         ]
 
-    return shape(first) == shape(second)
+
+def info_keyboard(
+    secret: str,
+    *,
+    user_id: int,
+    chat_id: int | None = None,
+) -> InlineKeyboardMarkup:
+    """Keyboard attached to /info and /id style responses."""
+
+    rows: list[list[InlineKeyboardButton]] = [
+        copy_row(secret, f"Copy user ID: {user_id}", str(user_id))
+    ]
+
+    if chat_id is not None:
+        rows.append(
+            copy_row(secret, f"Copy chat ID: {chat_id}", str(chat_id))
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "Close",
+                callback_data=encode_callback(secret, "close"),
+                style=STYLE,
+            )
+        ]
+    )
+
+    return InlineKeyboardMarkup(rows)
+
+
+def confirm_keyboard(
+    secret: str,
+    action: str,
+    *arguments: str,
+) -> InlineKeyboardMarkup:
+    """A two-button confirmation prompt."""
+
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "Confirm",
+                    callback_data=encode_callback(secret, action, *arguments),
+                    style=STYLE,
+                ),
+                InlineKeyboardButton(
+                    "Cancel",
+                    callback_data=encode_callback(secret, "close"),
+                    style=STYLE,
+                ),
+            ]
+        ]
+    )
+    
