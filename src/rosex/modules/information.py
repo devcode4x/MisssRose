@@ -4,6 +4,7 @@ from typing import Any
 
 from rosex.telegram.registry import CommandRegistry
 from rosex.telegram.targets import TargetError, resolve_target
+from rosex.ui import keyboards, pages
 
 _SOURCE = "https://missrose.org/docs/basics/info/"
 
@@ -15,12 +16,26 @@ def _display_name(user: Any) -> str:
     return full_name or "Unknown"
 
 
+async def _member_status(context: Any, user_id: int) -> str | None:
+    if context.is_private_message:
+        return None
+
+    try:
+        member = await context.client.get_chat_member(context.chat_id, user_id)
+    except Exception:
+        return None
+
+    status = getattr(member, "status", None)
+
+    return str(status).split(".")[-1].replace("_", " ").title() if status is not None else None
+
+
 def register_information_commands(registry: CommandRegistry) -> None:
     @registry.command(
         "id",
         group_only=False,
         disableable=True,
-        summary="Show a user or chat ID.",
+        summary="Show copyable user, chat and message identifiers.",
         source=_SOURCE,
     )
     async def id_command(context: Any) -> None:
@@ -35,24 +50,44 @@ def register_information_commands(registry: CommandRegistry) -> None:
             await context.reply(str(error))
             return
 
-        if target is not None:
-            await context.user_repository.observe(target.user)
+        user = target.user if target is not None else context.actor
+
+        if user is None:
             await context.reply(
-                f"User: {_display_name(target.user)}\n"
-                f"User ID: {target.user.id}"
+                "**User not found**\n\n"
+                "Reply to a message, pass a numeric user ID, or use a username."
             )
             return
 
+        await context.user_repository.observe(user)
+
+        chat = context.chat
+        chat_id = getattr(chat, "id", None)
+        chat_title = getattr(chat, "title", None) or getattr(chat, "first_name", None)
+
         await context.reply(
-            f"Chat: {getattr(context.chat, 'title', None) or 'Private chat'}\n"
-            f"Chat ID: {context.chat.id}"
+            pages.user_info_text(
+                user_id=user.id,
+                full_name=_display_name(user),
+                username=getattr(user, "username", None),
+                is_bot=bool(getattr(user, "is_bot", False)),
+                chat_id=chat_id,
+                chat_title=chat_title,
+                status=await _member_status(context, user.id),
+            ),
+            reply_markup=keyboards.info_keyboard(
+                context.settings.telegram_bot_token,
+                user_id=user.id,
+                chat_id=chat_id,
+            ),
         )
 
     @registry.command(
         "info",
+        aliases=("userinfo",),
         group_only=False,
         disableable=True,
-        summary="Show available information about a user.",
+        summary="Show detailed information about a user.",
         source=_SOURCE,
     )
     async def info_command(context: Any) -> None:
@@ -71,33 +106,42 @@ def register_information_commands(registry: CommandRegistry) -> None:
 
         if user is None:
             await context.reply(
-                "I could not identify the user behind this message."
+                "**User not found**\n\n"
+                "Reply to a message, pass a numeric user ID, or use a username."
             )
             return
 
         await context.user_repository.observe(user)
 
-        username = getattr(user, "username", None)
-        lines = [
-            f"Name: {_display_name(user)}",
-            f"User ID: {user.id}",
-            f"Username: @{username}" if username else "Username: Not set",
-            f"Bot account: {'Yes' if getattr(user, 'is_bot', False) else 'No'}",
-        ]
+        chat = context.chat
+        chat_id = getattr(chat, "id", None)
 
-        if context.is_group:
-            try:
-                member = await context.client.get_chat_member(
-                    context.chat.id,
-                    user.id,
-                )
-                lines.append(
-                    f"Chat status: {str(member.status).split('.')[-1].title()}"
-                )
-                custom_title = getattr(member, "custom_title", None)
-                if custom_title:
-                    lines.append(f"Administrator title: {custom_title}")
-            except Exception:
-                lines.append("Chat status: Unavailable")
+        warning_count: int | None = None
+        warning_limit: int | None = None
 
-        await context.reply("\n".join(lines))
+        if chat_id is not None and not context.is_private_message:
+            settings = await context.chat_settings()
+            warning_count = await context.warning_repository.count_active(
+                chat_id,
+                user.id,
+            )
+            warning_limit = settings.warn_limit
+
+        await context.reply(
+            pages.user_info_text(
+                user_id=user.id,
+                full_name=_display_name(user),
+                username=getattr(user, "username", None),
+                is_bot=bool(getattr(user, "is_bot", False)),
+                chat_id=chat_id,
+                chat_title=getattr(chat, "title", None),
+                status=await _member_status(context, user.id),
+                warning_count=warning_count,
+                warning_limit=warning_limit,
+            ),
+            reply_markup=keyboards.info_keyboard(
+                context.settings.telegram_bot_token,
+                user_id=user.id,
+                chat_id=chat_id,
+            ),
+                        )
