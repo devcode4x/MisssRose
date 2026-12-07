@@ -1,22 +1,27 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 import structlog
 from redis.asyncio import Redis
 from vekgram import Client, idle
 from vekgram.handlers import (
-    CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberUpdatedHandler, MessageHandler, MessageReactionHandler,
+    CallbackQueryHandler,
+    ChatJoinRequestHandler,
+    ChatMemberUpdatedHandler,
+    MessageHandler,
+    MessageReactionHandler,
 )
 
 from rosex.config import get_settings
 from rosex.database import Database
 from rosex.dispatcher import Dispatcher
 from rosex.modules import register_all_commands
-from rosex.telegram.registry import CommandRegistry
 from rosex.services.captcha import CaptchaTimeoutWorker
 from rosex.services.cleaning import CleanMessageWorker
+from rosex.telegram.registry import CommandRegistry
 from rosex.web.server import WebServer
 
 
@@ -72,6 +77,7 @@ async def main() -> None:
         bot_token=settings.telegram_bot_token,
         workdir=str(settings.session_directory),
     )
+
     client.add_handler(MessageHandler(dispatcher.on_message))
     client.add_handler(CallbackQueryHandler(dispatcher.on_callback_query))
     client.add_handler(ChatMemberUpdatedHandler(dispatcher.on_chat_member_updated))
@@ -83,23 +89,35 @@ async def main() -> None:
     web_server: WebServer | None = None
 
     try:
-        await client.start()
+        web_server = WebServer(
+            client=client,
+            redis=redis,
+            session_factory=database.session_factory,
+            settings=settings,
+            database=database,
+            host="0.0.0.0",
+            port=int(os.getenv("PORT", "10000")),
+        )
+        web_server.start()
 
-        if settings.public_base_url:
-            web_server = WebServer(
-                client=client,
-                redis=redis,
-                session_factory=database.session_factory,
-                settings=settings,
-            )
-            web_server.start()
+        await client.start()
 
         dispatcher.bot_user = await client.get_me()
         dispatcher.bot_username = dispatcher.bot_user.username
         dispatcher.build_menu_router()
-        captcha_worker = CaptchaTimeoutWorker(client=client, redis=redis, session_factory=database.session_factory)
+
+        captcha_worker = CaptchaTimeoutWorker(
+            client=client,
+            redis=redis,
+            session_factory=database.session_factory,
+        )
         captcha_worker.start()
-        clean_worker = CleanMessageWorker(client=client, redis=redis, session_factory=database.session_factory)
+
+        clean_worker = CleanMessageWorker(
+            client=client,
+            redis=redis,
+            session_factory=database.session_factory,
+        )
         clean_worker.start()
 
         logger.info(
@@ -109,18 +127,27 @@ async def main() -> None:
             command_count=len(registry.canonical_commands()),
             disableable=len(registry.disableable_commands()),
             prefixes=settings.default_prefixes,
+            web_port=int(os.getenv("PORT", "10000")),
         )
 
         await idle()
+
     finally:
         try:
             if clean_worker is not None:
                 await clean_worker.stop()
-            if web_server is not None:
-                await web_server.stop()
+
             if captcha_worker is not None:
                 await captcha_worker.stop()
-            await client.stop()
+
+            if web_server is not None:
+                await web_server.stop()
+
+            try:
+                await client.stop()
+            except Exception:
+                logger.exception("telegram_client_stop_failed")
+
         finally:
             await redis.aclose()
             await database.dispose()
