@@ -9,7 +9,8 @@ from vekgram.enums import ButtonStyle
 from vekgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from rosex.config import Settings
-from rosex.modules.antiflood import handle_antiflood, handle_antiraid_join
+from rosex.modules.antiflood import handle_antiflood
+from rosex.modules.antiraid import handle_antiraid_join
 from rosex.modules.blocklists import handle_blocklists
 from rosex.modules.captcha import handle_captcha_join, handle_captcha_join_request
 from rosex.services.captcha import accept_rules, answer_captcha, load_challenge, send_private_challenge, solve_captcha
