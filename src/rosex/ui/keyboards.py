@@ -14,7 +14,7 @@ from rosex.telegram.callbacks import encode_callback
 from rosex.ui.catalog import HelpModule
 
 # Three columns keeps every label readable on a 360px phone.
-COLUMNS = 3
+COLUMNS = 1
 
 # Kept for backwards compatibility with older imports and tests.
 # The help home screen no longer paginates; every module is shown at once.
