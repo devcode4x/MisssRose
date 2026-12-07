@@ -1,0 +1,42 @@
+name: ROSE-X Pytest Verification
+
+on:
+  push:
+    branches:
+      - main
+      - master
+
+  pull_request:
+
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: Run Selected Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+
+      - name: Run Selected Pytest Tests
+        run: |
+          pytest -q \
+            tests/test_startup_imports.py \
+            tests/test_callbacks.py \
+            tests/test_dispatcher_startup.py \
+            tests/test_help_language_response_quality.py
