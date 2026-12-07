@@ -64,13 +64,18 @@ class Dispatcher:
         self.bot_username: str | None = None
         self.menu_router: Any = None
 
-    def build_menu_router(self) -> None:
-        from rosex.ui.router import MenuRouter
+        def build_menu_router(self) -> None:
+        """Create the help and language router once the bot identity is known."""
+
+        from rosex.modules.languages import callback_secret
 
         self.menu_router = MenuRouter(
-            self.settings.telegram_bot_token,
-            self.bot_username,
+            secret=callback_secret(self.settings),
+            bot_username=self.bot_username,
+            session_factory=self.session_factory,
+            default_prefixes=tuple(self.settings.default_prefixes),
         )
+        
 
 
     async def on_message(self, client: Any, message: Any) -> None:
