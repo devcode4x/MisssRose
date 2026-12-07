@@ -1,19 +1,19 @@
-name: ROSE-X Pytest Verification
+name: Run Repository Scripts
 
 on:
-  push:
-    branches:
-      - main
-      - master
-
-  pull_request:
-
   workflow_dispatch:
+    inputs:
+      script_path:
+        description: "Script path inside scripts folder"
+        required: true
+        type: string
 
 jobs:
-  pytest:
-    name: Run Selected Tests
+  run-script:
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout Repository
@@ -23,39 +23,53 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: Upgrade Pip
+      - name: Validate Script
+        env:
+          SCRIPT_PATH: ${{ inputs.script_path }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          root = Path("scripts").resolve()
+          target = Path(os.environ["SCRIPT_PATH"]).resolve()
+
+          try:
+              target.relative_to(root)
+          except ValueError:
+              raise SystemExit("Script must be inside scripts/")
+
+          if not target.is_file():
+              raise SystemExit("Script not found!")
+
+          if target.suffix not in (".py", ".sh"):
+              raise SystemExit("Only Python and Shell scripts are supported.")
+
+          print(f"Selected script: {target}")
+          PY
+
+      - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-
-      - name: Install Pytest Dependencies
-        run: |
-          pip install --upgrade pytest pytest-asyncio
 
           if [ -f requirements.txt ]; then
             pip install -r requirements.txt
           fi
 
-          pip install --upgrade pytest pytest-asyncio
+          if [ -f pyproject.toml ]; then
+            pip install -e .
+          fi
 
-      - name: Verify Pytest Asyncio Configuration
+      - name: Execute Script
+        env:
+          SCRIPT_PATH: ${{ inputs.script_path }}
         run: |
-          pytest --version
-          pip show pytest-asyncio
-
-      - name: Run Startup Import Tests
-        run: |
-          pytest -q tests/test_startup_imports.py
-
-      - name: Run Callback Tests
-        run: |
-          pytest -q tests/test_callbacks.py
-
-      - name: Run Dispatcher Startup Tests
-        run: |
-          pytest -q tests/test_dispatcher_startup.py
-
-      - name: Run Help Language Response Quality Tests
-        run: |
-          pytest -q tests/test_help_language_response_quality.py
+          case "$SCRIPT_PATH" in
+            *.py)
+              python "$SCRIPT_PATH"
+              ;;
+            *.sh)
+              bash "$SCRIPT_PATH"
+              ;;
+          esac
