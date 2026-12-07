@@ -64,10 +64,8 @@ class Dispatcher:
         self.bot_username: str | None = None
         self.menu_router: Any = None
 
-        def build_menu_router(self) -> None:
+            def build_menu_router(self) -> None:
         """Create the help and language router once the bot identity is known."""
-
-        from rosex.modules.languages import callback_secret
 
         self.menu_router = MenuRouter(
             secret=callback_secret(self.settings),
