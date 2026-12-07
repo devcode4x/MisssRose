@@ -3,9 +3,16 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from sqlalchemy import select
+
 from rosex.models_production import TranslationCache
 
-HELP_COMMANDS = frozenset({"start", "help", "commands", "menu", "widget"})
+# Screens that are always rendered in their authored language, because their
+# buttons, callbacks and command syntax must stay stable.
+MENU_COMMANDS = frozenset({"start", "help", "commands", "menu", "widget"})
+
+# Languages that need no translation at all.
+NATIVE_LANGUAGES = frozenset({"EN-GB", "EN-PT"})
 
 LANGUAGE_TO_TRANSLATE_CODE: dict[str, str] = {
     "AR": "ar", "AZ": "az", "BE": "be", "BG": "bg", "CKB": "ku",
@@ -22,56 +29,123 @@ def source_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def should_translate(context: Any, text: str) -> bool:
+async def resolve_language(context: Any) -> str:
+    """The language configured for the chat the command targets."""
+
+    try:
+        settings_row = await context.chat_settings()
+    except Exception:
+        return "EN-GB"
+
+    return getattr(settings_row, "language_code", "EN-GB") or "EN-GB"
+
+
+def should_translate(context: Any, text: str, language: str) -> bool:
+    """Translate normal replies, in groups and in private chats alike."""
+
     if not text.strip():
         return False
-    if getattr(getattr(context, "spec", None), "name", "") in HELP_COMMANDS:
+
+    if language in NATIVE_LANGUAGES:
         return False
-    if getattr(context, "is_private_message", False) and getattr(
-        getattr(context, "spec", None), "name", ""
-    ) not in {"connection", "connect", "reconnect"}:
+
+    if language not in LANGUAGE_TO_TRANSLATE_CODE:
         return False
+
+    command_name = getattr(getattr(context, "spec", None), "name", "")
+
+    if command_name in MENU_COMMANDS:
+        return False
+
     return True
 
 
+async def _cached(session: Any, language: str, digest: str) -> str | None:
+    result = await session.execute(
+        select(TranslationCache.translated_text).where(
+            TranslationCache.language_code == language,
+            TranslationCache.source_hash == digest,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def _store(
+    session: Any,
+    language: str,
+    digest: str,
+    source: str,
+    translated: str,
+) -> None:
+    session.add(
+        TranslationCache(
+            language_code=language,
+            source_hash=digest,
+            source_text=source,
+            translated_text=translated,
+        )
+    )
+    await session.commit()
+
+
+async def _translate(client: Any, text: str, target: str) -> str | None:
+    """Use the client's translation method when the build provides one."""
+
+    for name in ("translate_text", "translate_message_text"):
+        method = getattr(client, name, None)
+
+        if method is None:
+            continue
+
+        try:
+            result = await method(text=text, to_language_code=target)
+        except TypeError:
+            try:
+                result = await method(text, target)
+            except Exception:
+                continue
+        except Exception:
+            continue
+
+        if isinstance(result, str) and result.strip():
+            return result
+
+        candidate = getattr(result, "text", None)
+
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+
+    return None
+
+
 async def translate_outgoing_text(context: Any, text: str) -> str:
-    if not should_translate(context, text):
+    """Return `text` in the chat's configured language, or unchanged."""
+
+    language = await resolve_language(context)
+
+    if not should_translate(context, text, language):
+        return text
+
+    target = LANGUAGE_TO_TRANSLATE_CODE[language]
+    digest = source_hash(text)
+
+    try:
+        cached = await _cached(context.session, language, digest)
+    except Exception:
+        cached = None
+
+    if cached:
+        return cached
+
+    translated = await _translate(context.client, text, target)
+
+    if not translated or translated == text:
         return text
 
     try:
-        settings = await context.chat_settings()
-        language_code = getattr(settings, "language_code", "EN-GB") or "EN-GB"
-        language_code = str(language_code).upper()
-        target = LANGUAGE_TO_TRANSLATE_CODE.get(language_code)
-        if not target or target == "en":
-            return text
-
-        digest = source_hash(text)
-        cached = await context.session.get(TranslationCache, (language_code, digest))
-        if cached is not None:
-            return cached.translated_text
-
-        translated = await context.client.translate_text(text=text, to_lang=target)
-        translated_text = _extract_translation_text(translated) or text
-        context.session.add(
-            TranslationCache(
-                language_code=language_code,
-                source_hash=digest,
-                source_text=text,
-                translated_text=translated_text,
-            )
-        )
-        await context.session.flush()
-        return translated_text
+        await _store(context.session, language, digest, text, translated)
     except Exception:
-        # Translation is best-effort; it must never block the original response.
-        return text
+        pass
 
-
-def _extract_translation_text(result: Any) -> str | None:
-    if isinstance(result, str):
-        return result
-    if isinstance(result, list) and result:
-        first = result[0]
-        return getattr(first, "text", None) or (str(first) if first is not None else None)
-    return getattr(result, "text", None)
+    return translated
+        
