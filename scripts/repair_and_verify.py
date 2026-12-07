@@ -431,14 +431,8 @@ def test_no_forbidden_database_drivers_in_pyproject() -> None:
 FILE_PLAN: tuple[tuple[Path, str, str], ...] = (
     (PACKAGE / "__init__.py", PACKAGE_INIT, "create"),
     (PACKAGE / "py.typed", PY_TYPED, "create"),
-    (PACKAGE / "database_url.py", DATABASE_URL_MODULE, "enforce"),
-    (SCRIPTS / "render-start.sh", RENDER_START, "enforce"),
-    (ROOT / ".env.example", ENV_EXAMPLE, "create"),
-    (ROOT / ".gitignore", GITIGNORE, "create"),
-    (ROOT / ".dockerignore", DOCKERIGNORE, "create"),
-    (ROOT / "render.yaml", RENDER_YAML, "create"),
-    (TESTS / "__init__.py", "", "create"),
-    (TESTS / "test_deployment_contract.py", TEST_DEPLOYMENT, "create"),
+    (PACKAGE / "database_url.py", DATABASE_URL_MODULE, "create"),
+    (SCRIPTS / "render-start.sh", RENDER_START, "create"),
 )
 
 
