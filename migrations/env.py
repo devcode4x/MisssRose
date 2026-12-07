@@ -15,7 +15,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 # Make the src-layout package importable before or after `pip install .`.
-PROJECT_ROOT = Path(__file__).resolve().parents[1](https://docs.sqlalchemy.org/en/latest/orm/)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRECTORY = PROJECT_ROOT / "src"
 
 if str(SOURCE_DIRECTORY) not in sys.path:
