@@ -3,9 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from rosex.modules.languages import callback_secret
+from rosex.telegram.permissions import is_administrator
 from rosex.telegram.registry import CommandRegistry
 from rosex.ui import keyboards, pages
 from rosex.ui.catalog import LIVE_MODULES, MODULES_BY_KEY, PLANNED_MODULES
+from rosex.ui.connect_panel import panel_keyboard, panel_text, resolve_access
 from rosex.ui.widget import WidgetTooLargeError, build_status_widget
 
 
@@ -14,6 +16,81 @@ _SOURCE = "https://missrose.org/docs/basics"
 
 def _is_group_chat(chat: Any) -> bool:
     return "group" in str(getattr(chat, "type", "")).lower()
+
+
+def _display_name(user: Any) -> str:
+    first = getattr(user, "first_name", "") or ""
+    last = getattr(user, "last_name", "") or ""
+    return f"{first} {last}".strip() or "Unknown"
+
+
+def _identifier(value: str) -> int | str:
+    value = value.strip()
+
+    if value.lstrip("-").isdigit():
+        return int(value)
+
+    return value
+
+
+async def _send_connection_panel_from_start(context: Any, token: str) -> None:
+    if context.actor is None:
+        await context.reply("I could not identify your account.")
+        return
+
+    try:
+        chat = await context.client.get_chat(_identifier(token))
+    except Exception:
+        await context.reply(
+            "**Connection failed**\n"
+            "\n"
+            "I could not find that group. Check the group ID and try again."
+        )
+        return
+
+    if not _is_group_chat(chat):
+        await context.reply("Connections can only be created for groups.")
+        return
+
+    try:
+        member = await context.client.get_chat_member(chat.id, context.actor.id)
+    except Exception:
+        await context.reply(
+            "**Connection declined**\n"
+            "\n"
+            "I could not verify that you are an administrator in that group."
+        )
+        return
+
+    if not is_administrator(getattr(member, "status", None)):
+        await context.reply(
+            "**Connection declined**\n"
+            "\n"
+            "Only group administrators can connect ROSE X to a group.\n"
+            "\n"
+            f"• **Your user ID:** `{context.actor.id}`\n"
+            f"• **Chat ID:** `{chat.id}`"
+        )
+        return
+
+    await context.connection_repository.connect(
+        user_id=context.actor.id,
+        chat_id=chat.id,
+        chat_title=getattr(chat, "title", None),
+    )
+
+    access = await resolve_access(context.client, chat.id, context.actor.id)
+
+    await context.reply(
+        panel_text(
+            chat_title=getattr(chat, "title", None),
+            chat_id=chat.id,
+            access=access,
+            user_name=_display_name(context.actor),
+            user_id=context.actor.id,
+        ),
+        reply_markup=panel_keyboard(context.settings, chat.id, access),
+    )
 
 
 def register_help_commands(registry: CommandRegistry) -> None:
@@ -27,22 +104,16 @@ def register_help_commands(registry: CommandRegistry) -> None:
         settings = await context.chat_settings()
         prefixes = tuple(settings.prefixes)
         secret = callback_secret(context.settings)
-
         argument = context.parsed.arguments.strip()
 
         if argument.startswith("connect_"):
             token = argument.removeprefix("connect_").strip()
 
-            await context.reply(
-                "**Connection Setup**\n"
-                "\n"
-                "To finish connecting this private chat to a group, send:\n"
-                "\n"
-                f"`/connect {token}`\n"
-                "\n"
-                "After connecting, supported group-management commands can be "
-                "used here privately."
-            )
+            if not token:
+                await context.reply("The connection link is missing a group ID.")
+                return
+
+            await _send_connection_panel_from_start(context, token)
             return
 
         if argument.casefold() == "help":
@@ -176,11 +247,6 @@ def _command_count(context: Any) -> int:
     return sum(len(module.commands) for module in LIVE_MODULES)
 
 
-def _module_pages(module: Any) -> int:
-    del module
-    return 1
-
-
 async def _send_help_home(context: Any, page: int = 0) -> None:
     del page
 
@@ -202,4 +268,4 @@ async def _send_help_home(context: Any, page: int = 0) -> None:
             1,
             planned=PLANNED_MODULES,
         ),
-                )
+    )
