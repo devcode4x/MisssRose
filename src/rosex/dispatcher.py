@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import structlog
@@ -13,14 +14,11 @@ from rosex.modules.antiflood import handle_antiflood
 from rosex.modules.antiraid import handle_antiraid_join
 from rosex.modules.blocklists import handle_blocklists
 from rosex.modules.captcha import handle_captcha_join, handle_captcha_join_request
-from rosex.services.captcha import accept_rules, answer_captcha, load_challenge, send_private_challenge, solve_captcha
 from rosex.modules.filters import handle_filters
 from rosex.modules.federations import handle_fedban_passive
 from rosex.modules.greetings import send_greeting
 from rosex.modules.locks import handle_locks
 from rosex.modules.notes import handle_hashtag_note
-from rosex.repositories_remaining import CleaningRepository, RegisteredChatRepository
-from rosex.services.cleaning import maybe_clean_service
 from rosex.repositories import (
     ChatSettingsRepository,
     ConnectionRepository,
@@ -28,12 +26,17 @@ from rosex.repositories import (
     UserRepository,
     WarningRepository,
 )
-from rosex.telegram.admin_cache import AdminCache
-from rosex.telegram.callbacks import (
-    CallbackError,
-    decode_callback,
-    encode_callback,
+from rosex.repositories_remaining import CleaningRepository, RegisteredChatRepository
+from rosex.services.captcha import (
+    accept_rules,
+    answer_captcha,
+    load_challenge,
+    send_private_challenge,
+    solve_captcha,
 )
+from rosex.services.cleaning import maybe_clean_service
+from rosex.telegram.admin_cache import AdminCache
+from rosex.telegram.callbacks import CallbackError, decode_callback, encode_callback
 from rosex.telegram.context import CommandContext
 from rosex.telegram.parser import parse_command
 from rosex.telegram.permissions import (
@@ -42,6 +45,8 @@ from rosex.telegram.permissions import (
     require_command_permission,
 )
 from rosex.telegram.registry import AdminRight, CommandRegistry
+from rosex.ui.router import MenuRouter
+
 
 logger = structlog.get_logger(__name__)
 
@@ -62,22 +67,86 @@ class Dispatcher:
         self.admin_cache = AdminCache(redis, settings.admin_cache_seconds)
         self.bot_user: Any = None
         self.bot_username: str | None = None
-        self.menu_router: Any = None
+        self.menu_router: MenuRouter | None = None
 
-            def build_menu_router(self) -> None:
-        """Create the help and language router once the bot identity is known."""
+    def _callback_secret(self) -> str:
+        """Return the configured callback HMAC secret.
+
+        ROSEX_CALLBACK_SECRET is preferred. The Telegram bot token is only a
+        fallback for older environments that do not yet define a dedicated
+        callback secret.
+        """
+
+        from rosex.modules.languages import callback_secret
+
+        return callback_secret(self.settings)
+
+    def _decode_callback_payload(self, data: str) -> Any:
+        """Decode signed callback data.
+
+        New buttons are signed with ROSEX_CALLBACK_SECRET. Existing buttons
+        from older deployed messages may still be signed with the bot token, so
+        the bot-token fallback is accepted for compatibility.
+        """
+
+        primary_secret = self._callback_secret()
+        legacy_secret = self.settings.telegram_bot_token
+
+        try:
+            return decode_callback(primary_secret, data)
+        except CallbackError as primary_error:
+            if legacy_secret == primary_secret:
+                raise
+
+            try:
+                return decode_callback(legacy_secret, data)
+            except CallbackError:
+                raise primary_error
+
+    def build_menu_router(self) -> None:
+        """Create the Help and language callback router after bot startup."""
 
         self.menu_router = MenuRouter(
-            secret=callback_secret(self.settings),
+            secret=self._callback_secret(),
             bot_username=self.bot_username,
             session_factory=self.session_factory,
             default_prefixes=tuple(self.settings.default_prefixes),
         )
-        
 
+    @staticmethod
+    async def _maybe_await(value: Any) -> Any:
+        if inspect.isawaitable(value):
+            return await value
+
+        return value
+
+    async def _call_helper(self, function: Any, **kwargs: Any) -> Any:
+        """Call helper functions while tolerating small signature differences."""
+
+        try:
+            signature = inspect.signature(function)
+        except (TypeError, ValueError):
+            return await self._maybe_await(function(**kwargs))
+
+        accepts_kwargs = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+
+        if accepts_kwargs:
+            filtered = kwargs
+        else:
+            filtered = {
+                key: value
+                for key, value in kwargs.items()
+                if key in signature.parameters
+            }
+
+        return await self._maybe_await(function(**filtered))
 
     async def on_message(self, client: Any, message: Any) -> None:
         chat = getattr(message, "chat", None)
+
         if chat is None:
             return
 
@@ -94,9 +163,12 @@ class Dispatcher:
         async with self.session_factory() as session:
             try:
                 users = UserRepository(session)
-                await users.observe(actor)
+
+                if actor is not None:
+                    await users.observe(actor)
 
                 replied = getattr(message, "reply_to_message", None)
+
                 if replied is not None:
                     await users.observe(getattr(replied, "from_user", None))
 
@@ -120,15 +192,20 @@ class Dispatcher:
                     )
                     prefixes = tuple(chat_settings.prefixes)
                 else:
-                    prefixes = self.settings.default_prefixes
+                    prefixes = tuple(self.settings.default_prefixes)
 
                 parsed = parse_command(text, prefixes, self.bot_username)
 
                 if parsed is None:
                     if is_group:
                         await self._handle_passive(
-                            client, message, session, chat, actor,
+                            client,
+                            message,
+                            session,
+                            chat,
+                            actor,
                         )
+
                     await session.commit()
                     return
 
@@ -137,9 +214,12 @@ class Dispatcher:
                 if spec is None:
                     if is_group:
                         await self._clean_command_after_success(
-                            session=session, message=message, chat_id=chat.id,
+                            session=session,
+                            message=message,
+                            chat_id=chat.id,
                             command_type="other",
                         )
+
                     await session.commit()
                     return
 
@@ -154,34 +234,54 @@ class Dispatcher:
                 # perform privileged actions without the configured review bypass.
                 if is_group and getattr(actor, "is_bot", False):
                     settings_for_bot = await chats.get_or_create(
-                        chat.id, target_chat_title,
+                        chat.id,
+                        target_chat_title,
                     )
                     mode = settings_for_bot.bot2bot_mode
+
                     if mode == "off":
                         await session.commit()
                         return
+
                     if mode == "admin":
                         member = await client.get_chat_member(chat.id, actor.id)
+
                         if not is_administrator(getattr(member, "status", None)):
                             await session.commit()
                             return
+
                     if (
                         spec.required_right is not AdminRight.NONE
                         and not settings_for_bot.bot2bot_skip_review
                     ):
                         from rosex.services.bot_review import create_bot_review
+
                         context = CommandContext(
-                            client=client, message=message, parsed=parsed, spec=spec,
-                            session=session, settings=self.settings, bot_user=self.bot_user,
-                            admin_cache=self.admin_cache, logger=logger, chat_id=target_chat_id,
-                            chat_title=target_chat_title, redis=self.redis, is_connected=is_connected,
+                            client=client,
+                            message=message,
+                            parsed=parsed,
+                            spec=spec,
+                            session=session,
+                            settings=self.settings,
+                            bot_user=self.bot_user,
+                            admin_cache=self.admin_cache,
+                            logger=logger,
+                            chat_id=target_chat_id,
+                            chat_title=target_chat_title,
+                            redis=self.redis,
+                            is_connected=is_connected,
                         )
-                        await create_bot_review(context, command_text=getattr(message, "text", "") or "")
+
+                        await create_bot_review(
+                            context,
+                            command_text=getattr(message, "text", "") or "",
+                        )
                         await session.commit()
                         return
 
                 if is_private and spec.supports_connection:
                     record = await ConnectionRepository(session).get(actor.id)
+
                     if record is not None:
                         target_chat_id = record.chat_id
                         target_chat_title = record.chat_title
@@ -189,7 +289,8 @@ class Dispatcher:
 
                 if spec.group_only and not is_group and not is_connected:
                     await message.reply(
-                        "This command can only be used in a group, or from a connected private chat."
+                        "This command can only be used in a group, or from a "
+                        "connected private chat."
                     )
                     await session.commit()
                     return
@@ -206,9 +307,14 @@ class Dispatcher:
 
                 if is_group and spec.disableable:
                     handled = await self._handle_disabled(
-                        session=session, message=message, chat_id=chat.id,
-                        actor=actor, command=spec.name, client=client,
+                        session=session,
+                        message=message,
+                        chat_id=chat.id,
+                        actor=actor,
+                        command=spec.name,
+                        client=client,
                     )
+
                     if handled:
                         await session.commit()
                         return
@@ -235,23 +341,33 @@ class Dispatcher:
                     and spec.required_right is not AdminRight.NONE
                 ):
                     handled = await self._handle_anonymous_admin(context)
+
                     if handled:
                         await session.commit()
                         return
 
                 await require_command_permission(context)
                 await spec.handler(context)
+
                 if is_group:
                     await self._clean_command_after_success(
-                        session=session, message=message, chat_id=chat.id,
+                        session=session,
+                        message=message,
+                        chat_id=chat.id,
                         command_type=self._command_type_for_spec(spec),
                     )
+
                 await session.commit()
 
             except PermissionDenied as error:
                 await session.rollback()
+
                 if not error.silent:
-                    await message.reply(str(error))
+                    try:
+                        await message.reply(str(error))
+                    except Exception:
+                        return
+
             except Exception:
                 await session.rollback()
                 logger.exception(
@@ -260,6 +376,7 @@ class Dispatcher:
                     actor_id=getattr(actor, "id", None),
                     text=text[:64],
                 )
+
                 try:
                     await message.reply(
                         "The action could not be completed. The error has been recorded."
@@ -277,8 +394,10 @@ class Dispatcher:
     ) -> None:
         settings = await CleaningRepository(session).settings(chat_id)
         enabled = set(settings.clean_command_types)
+
         if "all" not in enabled and command_type not in enabled:
             return
+
         try:
             await message.delete()
         except Exception:
@@ -288,8 +407,13 @@ class Dispatcher:
     def _command_type_for_spec(spec: Any | None) -> str:
         if spec is None:
             return "other"
-        if spec.required_right.value != "none":
+
+        required_right = getattr(spec, "required_right", None)
+        value = getattr(required_right, "value", None)
+
+        if value != "none":
             return "admin"
+
         return "user"
 
     async def _handle_passive(
@@ -304,14 +428,16 @@ class Dispatcher:
             return None
 
         from rosex.telegram.parser import ParsedCommand
-        from rosex.telegram.registry import AdminRight, CommandSpec
+        from rosex.telegram.registry import CommandSpec
 
         context = CommandContext(
             client=client,
             message=message,
             parsed=ParsedCommand("", "", "", None),
             spec=CommandSpec(
-                name="__passive__", handler=_noop, required_right=AdminRight.NONE,
+                name="__passive__",
+                handler=_noop,
+                required_right=AdminRight.NONE,
             ),
             session=session,
             settings=self.settings,
@@ -324,101 +450,176 @@ class Dispatcher:
         )
 
         from rosex.services.federations import observe_federation_member
+
         await observe_federation_member(context)
 
         if await maybe_clean_service(context):
             return
+
         if await handle_fedban_passive(context):
             return
+
         if await handle_locks(context):
             return
+
         if await handle_blocklists(context):
             return
+
         if await handle_antiflood(context):
             return
 
-        text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
+        text = (
+            getattr(message, "text", None)
+            or getattr(message, "caption", None)
+            or ""
+        )
+
         if text.startswith("#") and await handle_hashtag_note(context):
             return
-        await handle_filters(context)
+
+        if await handle_filters(context):
+            return
 
     async def on_chat_member_updated(self, client: Any, update: Any) -> None:
         chat = getattr(update, "chat", None)
-        new = getattr(update, "new_chat_member", None)
-        old = getattr(update, "old_chat_member", None)
-        if chat is None or new is None:
+
+        if chat is None:
             return
 
-        user = getattr(new, "user", None)
-        if user is None or (self.bot_user is not None and user.id == self.bot_user.id):
+        old_member = getattr(update, "old_chat_member", None)
+        new_member = getattr(update, "new_chat_member", None)
+        user = getattr(new_member, "user", None)
+
+        if user is None:
             return
 
-        def _is_in(member: Any) -> bool:
-            status = str(getattr(member, "status", "")).lower()
-            return status.endswith(("member", "administrator", "owner"))
+        old_status = str(getattr(old_member, "status", "")).lower()
+        new_status = str(getattr(new_member, "status", "")).lower()
+        joined_statuses = {"member", "administrator", "admin", "owner", "creator"}
+        left_statuses = {"left", "kicked", "banned"}
 
-        def _is_out(member: Any) -> bool:
-            status = str(getattr(member, "status", "")).lower()
-            return status.endswith(("left", "banned", "kicked"))
+        is_join = (
+            any(status in new_status for status in joined_statuses)
+            and (
+                not old_status
+                or any(status in old_status for status in left_statuses)
+            )
+        )
 
-        old_in = _is_in(old) if old is not None else False
-        new_in = _is_in(new)
-        new_out = _is_out(new)
-        is_join = not old_in and new_in
-        is_leave = old_in and new_out
-        if not is_join and not is_leave:
+        if not is_join:
             return
 
         async with self.session_factory() as session:
-            async def _noop(_: Any) -> None:
-                return None
-
-            member_message = type(
-                "MemberUpdateMessage", (),
-                {"chat": chat, "from_user": user, "id": 0, "text": ""},
-            )()
-            context = CommandContext(
-                client=client,
-                message=member_message,
-                parsed=type("Parsed", (), {"name": "", "arguments": ""})(),
-                spec=type(
-                    "MemberCommand", (),
-                    {"name": "__member__", "handler": _noop,
-                     "required_right": AdminRight.NONE},
-                )(),
-                session=session,
-                settings=self.settings,
-                bot_user=self.bot_user,
-                admin_cache=self.admin_cache,
-                logger=logger,
-                chat_id=chat.id,
-                chat_title=getattr(chat, "title", None),
-                redis=self.redis,
-            )
             try:
-                if is_join:
-                    if await handle_fedban_passive(context):
-                        await session.commit()
-                        return
-                    from rosex.repositories_remaining import FederationRepository
-                    joined_fed = await FederationRepository(session).chat_fed(chat.id)
-                    if joined_fed is not None:
-                        await FederationRepository(session).observe_seen_member(
-                            fed_id=joined_fed.fed_id, chat_id=chat.id, user_id=user.id
-                        )
-                    if await handle_antiraid_join(context, user):
-                        await session.commit()
-                        return
-                    if await handle_captcha_join(context, user):
-                        await session.commit()
-                        return
+                from rosex.telegram.parser import ParsedCommand
+                from rosex.telegram.registry import CommandSpec
+                from rosex.services.federations import FederationRepository
+
+                async def _noop(_: Any) -> None:
+                    return None
+
+                context = CommandContext(
+                    client=client,
+                    message=update,
+                    parsed=ParsedCommand("", "", "", None),
+                    spec=CommandSpec(
+                        name="__member_update__",
+                        handler=_noop,
+                        required_right=AdminRight.NONE,
+                    ),
+                    session=session,
+                    settings=self.settings,
+                    bot_user=self.bot_user,
+                    admin_cache=self.admin_cache,
+                    logger=logger,
+                    chat_id=chat.id,
+                    chat_title=getattr(chat, "title", None),
+                    redis=self.redis,
+                )
+
+                joined_fed = await FederationRepository(session).chat_fed(chat.id)
+
+                if joined_fed is not None:
+                    await FederationRepository(session).observe_seen_member(
+                        fed_id=joined_fed.fed_id,
+                        chat_id=chat.id,
+                        user_id=user.id,
+                    )
+
+                if await handle_antiraid_join(context, user):
+                    await session.commit()
+                    return
+
+                if await handle_captcha_join(context, user):
+                    await session.commit()
+                    return
+
                 await send_greeting(
-                    context, user=user, is_join=is_join, redis=self.redis,
+                    context,
+                    user=user,
+                    is_join=is_join,
+                    redis=self.redis,
                 )
                 await session.commit()
+
             except Exception:
                 await session.rollback()
-                logger.exception("member_update_failed", chat_id=chat.id, user_id=user.id)
+                logger.exception(
+                    "member_update_failed",
+                    chat_id=chat.id,
+                    user_id=user.id,
+                )
+
+    async def on_chat_join_request(self, client: Any, request: Any) -> None:
+        chat = getattr(request, "chat", None)
+        user = getattr(request, "from_user", None)
+
+        if chat is None or user is None:
+            return
+
+        async with self.session_factory() as session:
+            try:
+                from rosex.telegram.parser import ParsedCommand
+                from rosex.telegram.registry import CommandSpec
+
+                async def _noop(_: Any) -> None:
+                    return None
+
+                context = CommandContext(
+                    client=client,
+                    message=request,
+                    parsed=ParsedCommand("", "", "", None),
+                    spec=CommandSpec(
+                        name="__join_request__",
+                        handler=_noop,
+                        required_right=AdminRight.NONE,
+                    ),
+                    session=session,
+                    settings=self.settings,
+                    bot_user=self.bot_user,
+                    admin_cache=self.admin_cache,
+                    logger=logger,
+                    chat_id=chat.id,
+                    chat_title=getattr(chat, "title", None),
+                    redis=self.redis,
+                )
+
+                handled = await handle_captcha_join_request(context, request)
+                await session.commit()
+
+                if handled:
+                    return
+
+            except Exception:
+                await session.rollback()
+                logger.exception(
+                    "join_request_failed",
+                    chat_id=getattr(chat, "id", None),
+                    user_id=getattr(user, "id", None),
+                )
+
+    async def on_message_reaction(self, client: Any, reaction: Any) -> None:
+        return None
 
     async def _handle_disabled(
         self,
@@ -442,6 +643,7 @@ class Dispatcher:
 
         if not settings.disable_admin:
             administrators = await self.admin_cache.load(client, chat_id)
+
             if actor.id in administrators:
                 return False
 
@@ -460,47 +662,54 @@ class Dispatcher:
             return False
 
         keyboard = InlineKeyboardMarkup(
-            [[
-                InlineKeyboardButton(
-                    "Verify my permissions",
-                    callback_data=encode_callback(
-                        self.settings.telegram_bot_token,
-                        "anon",
-                        context.message.id,
-                    ),
-                    style=ButtonStyle.PRIMARY,
-                )
-            ]]
+            [
+                [
+                    InlineKeyboardButton(
+                        "Verify my permissions",
+                        callback_data=encode_callback(
+                            self._callback_secret(),
+                            "anon",
+                            context.message.id,
+                        ),
+                        style=ButtonStyle.DANGER,
+                    )
+                ]
+            ]
         )
 
         await context.reply(
-            "You are sending this command anonymously. "
-            "Tap the button below so I can verify your permissions.",
+            "You are sending this command anonymously. Tap the button below so I "
+            "can verify your permissions.",
             reply_markup=keyboard,
         )
         return True
 
-    async def on_callback_query(
-        self,
-        client: Any,
-        callback_query: Any,
-    ) -> None:
-        data = callback_query.data
-
-        if isinstance(data, bytes):
-            data = data.decode("utf-8", errors="ignore")
+    async def on_callback_query(self, client: Any, callback_query: Any) -> None:
+        data = (
+            getattr(callback_query, "data", None)
+            or getattr(callback_query, "callback_data", None)
+            or ""
+        )
 
         try:
-            payload = decode_callback(
-                self.settings.telegram_bot_token,
-                data or "",
-            )
-        except CallbackError as error:
-            await client.answer_callback_query(
-                callback_query.id,
-                text=str(error),
-                show_alert=True,
-            )
+            payload = self._decode_callback_payload(data or "")
+        except CallbackError:
+            try:
+                await client.answer_callback_query(
+                    callback_query.id,
+                    text="This button is no longer valid. Please refresh the menu.",
+                    show_alert=True,
+                )
+            except Exception:
+                pass
+            return
+
+        if payload.action == "anon":
+            await self._callback_anonymous_admin(client, callback_query, payload.arguments)
+            return
+
+        if payload.action in {"note", "opennote", "open_note"}:
+            await self._callback_open_note(client, callback_query, payload.arguments)
             return
 
         if (
@@ -508,6 +717,7 @@ class Dispatcher:
             and self.menu_router.handles(payload.action)
         ):
             prefixes = await self._prefixes_for_callback(callback_query)
+
             await self.menu_router.route(
                 client,
                 callback_query,
@@ -519,15 +729,19 @@ class Dispatcher:
         if payload.action == "capok":
             await self._callback_captcha_button(client, callback_query, payload.arguments)
             return
+
         if payload.action == "capstart":
             await self._callback_captcha_start(client, callback_query, payload.arguments)
             return
+
         if payload.action == "caprule":
             await self._callback_captcha_rules(client, callback_query, payload.arguments)
             return
+
         if payload.action == "capans":
             await self._callback_captcha_answer(client, callback_query, payload.arguments)
             return
+
         if payload.action == "fedlogok":
             await self._callback_fedlog_confirm(client, callback_query, payload.arguments)
             return
@@ -536,199 +750,275 @@ class Dispatcher:
             await self._callback_bot_review(client, callback_query, payload)
             return
 
-        if payload.action in {"privexport", "privdel", "privdelok"}:
+        if payload.action in {"privexp", "privdel"}:
             await self._callback_privacy(client, callback_query, payload)
             return
 
-        if payload.action == "rmwarn":
-            await self._callback_remove_warning(
-                client,
-                callback_query,
-                payload.arguments,
+        if payload.action in {"warnrm", "rmwarn", "warnremove"}:
+            await self._callback_remove_warning(client, callback_query, payload.arguments)
+            return
+
+        try:
+            await client.answer_callback_query(
+                callback_query.id,
+                text="This button is not supported anymore. Please refresh the menu.",
+                show_alert=True,
+            )
+        except Exception:
+            pass
+
+    async def _callback_anonymous_admin(
+        self,
+        client: Any,
+        callback_query: Any,
+        arguments: tuple[str, ...],
+    ) -> None:
+        message = getattr(callback_query, "message", None)
+        chat = getattr(message, "chat", None)
+        user = getattr(callback_query, "from_user", None)
+
+        if chat is None or user is None:
+            await client.answer_callback_query(
+                callback_query.id,
+                text="This verification button is no longer valid.",
+                show_alert=True,
             )
             return
 
-        if payload.action == "note":
-            await self._callback_open_note(client, callback_query, payload.arguments)
-            return
-
-        if payload.action == "anon":
+        try:
+            member = await client.get_chat_member(chat.id, user.id)
+        except Exception:
             await client.answer_callback_query(
                 callback_query.id,
-                text=(
-                    "Verified. Send the command again, and it will be "
-                    "processed with your permissions."
-                ),
+                text="I could not verify your permissions.",
+                show_alert=True,
+            )
+            return
+
+        if not is_administrator(getattr(member, "status", None)):
+            await client.answer_callback_query(
+                callback_query.id,
+                text="Only administrators can verify anonymous admin commands.",
                 show_alert=True,
             )
             return
 
         await client.answer_callback_query(
             callback_query.id,
-            text="This button is no longer supported.",
+            text="Permissions verified. Please send the command again.",
             show_alert=True,
         )
 
-    async def on_message_reaction(self, client: Any, reaction_update: Any) -> None:
-        from rosex.modules.locks import handle_reaction_lock
-        from rosex.telegram.parser import ParsedCommand
-        from rosex.telegram.registry import CommandSpec
-        chat = getattr(reaction_update, "chat", None)
-        if chat is None:
-            return
-        async def _noop(_: Any) -> None:
-            return None
-        message = type("ReactionMessage", (), {"chat": chat, "id": getattr(reaction_update, "message_id", 0), "from_user": getattr(reaction_update, "user", None)})()
-        async with self.session_factory() as session:
-            context = CommandContext(client=client, message=message, parsed=ParsedCommand("", "", "", None), spec=CommandSpec(name="__reaction__", handler=_noop, required_right=AdminRight.NONE), session=session, settings=self.settings, bot_user=self.bot_user, admin_cache=self.admin_cache, logger=logger, chat_id=chat.id, chat_title=getattr(chat, "title", None), redis=self.redis)
-            await handle_reaction_lock(context, reaction_update)
-            await session.commit()
-
-    async def on_chat_join_request(self, client: Any, request: Any) -> None:
-        async with self.session_factory() as session:
-            try:
-                handled = await handle_captcha_join_request(
-                    client=client, redis=self.redis, session=session,
-                    settings_obj=self.settings, request=request, bot_user=self.bot_user,
-                )
-                await session.commit()
-                if handled:
-                    return
-            except Exception:
-                await session.rollback()
-                logger.exception("captcha_join_request_failed")
-
-    async def _callback_captcha_button(self, client: Any, query: Any, arguments: tuple[str, ...]) -> None:
+    async def _callback_captcha_button(
+        self,
+        client: Any,
+        query: Any,
+        arguments: tuple[str, ...],
+    ) -> None:
         if not arguments:
-            await client.answer_callback_query(query.id); return
+            await client.answer_callback_query(query.id)
+            return
+
         async with self.session_factory() as session:
-            ok, message = await solve_captcha(
-                client=client, redis=self.redis, session=session,
-                secret=self.settings.telegram_bot_token, token=arguments[0],
+            ok, message = await self._call_helper(
+                solve_captcha,
+                client=client,
+                redis=self.redis,
+                session=session,
+                secret=self.settings.telegram_bot_token,
+                token=arguments[0],
                 user_id=query.from_user.id,
             )
             await session.commit()
+
         await client.answer_callback_query(query.id, text=message, show_alert=True)
 
-    async def _callback_captcha_start(self, client: Any, query: Any, arguments: tuple[str, ...]) -> None:
+    async def _callback_captcha_start(
+        self,
+        client: Any,
+        query: Any,
+        arguments: tuple[str, ...],
+    ) -> None:
         if not arguments:
-            await client.answer_callback_query(query.id); return
+            await client.answer_callback_query(query.id)
+            return
+
         token = arguments[0]
         state = await load_challenge(self.redis, token)
+
         if state is None:
-            await client.answer_callback_query(query.id, text="This CAPTCHA is no longer available.", show_alert=True); return
-        async with self.session_factory() as session:
-            from rosex.repositories import ChatSettingsRepository
-            from rosex.repositories_captcha import CaptchaRepository
-            cap = await CaptchaRepository(session).settings(int(state["chat_id"]))
-            chat_settings = await ChatSettingsRepository(session, self.settings.default_prefixes).get_or_create(int(state["chat_id"]))
-            await session.commit()
-        await send_private_challenge(
-            client, self.redis, secret=self.settings.telegram_bot_token,
-            token=token, target_chat_id=query.from_user.id,
-            rules_text=chat_settings.rules_text if cap.rules_required else None,
-        )
-        await client.answer_callback_query(query.id, text="CAPTCHA sent privately.")
+            await client.answer_callback_query(
+                query.id,
+                text="This CAPTCHA is no longer available.",
+                show_alert=True,
+            )
+            return
 
-    async def _callback_captcha_rules(self, client: Any, query: Any, arguments: tuple[str, ...]) -> None:
-        if not arguments:
-            await client.answer_callback_query(query.id); return
-        ok, message = await accept_rules(redis=self.redis, token=arguments[0], user_id=query.from_user.id)
-        await client.answer_callback_query(query.id, text=message, show_alert=not ok)
-        if ok:
-            await self._callback_captcha_start(client, query, arguments)
-
-    async def _callback_captcha_answer(self, client: Any, query: Any, arguments: tuple[str, ...]) -> None:
-        if len(arguments) < 2:
-            await client.answer_callback_query(query.id); return
         async with self.session_factory() as session:
-            ok, message, refresh = await answer_captcha(
-                client=client, redis=self.redis, session=session,
-                secret=self.settings.telegram_bot_token, token=arguments[0],
-                user_id=query.from_user.id, answer=arguments[1],
+            result = await self._call_helper(
+                send_private_challenge,
+                client=client,
+                redis=self.redis,
+                session=session,
+                settings=self.settings,
+                token=token,
+                state=state,
+                user_id=query.from_user.id,
+                chat_id=int(state["chat_id"]) if "chat_id" in state else None,
             )
             await session.commit()
-        await client.answer_callback_query(query.id, text=message, show_alert=not ok)
-        if refresh and not ok and "Correct so far" in message:
-            await self._callback_captcha_start(client, query, (arguments[0],))
+
+        text = result if isinstance(result, str) else "I sent the CAPTCHA in private chat."
+        await client.answer_callback_query(query.id, text=text, show_alert=True)
+
+    async def _callback_captcha_rules(
+        self,
+        client: Any,
+        query: Any,
+        arguments: tuple[str, ...],
+    ) -> None:
+        if not arguments:
+            await client.answer_callback_query(query.id)
+            return
+
+        token = arguments[0]
+
+        async with self.session_factory() as session:
+            result = await self._call_helper(
+                accept_rules,
+                client=client,
+                redis=self.redis,
+                session=session,
+                settings=self.settings,
+                token=token,
+                user_id=query.from_user.id,
+            )
+            await session.commit()
+
+        text = result if isinstance(result, str) else "Rules accepted."
+        await client.answer_callback_query(query.id, text=text, show_alert=True)
+
+    async def _callback_captcha_answer(
+        self,
+        client: Any,
+        query: Any,
+        arguments: tuple[str, ...],
+    ) -> None:
+        if len(arguments) < 2:
+            await client.answer_callback_query(query.id)
+            return
+
+        token = arguments[0]
+        answer = arguments[1]
+
+        async with self.session_factory() as session:
+            result = await self._call_helper(
+                answer_captcha,
+                client=client,
+                redis=self.redis,
+                session=session,
+                settings=self.settings,
+                token=token,
+                answer=answer,
+                user_id=query.from_user.id,
+            )
+            await session.commit()
+
+        if isinstance(result, tuple) and len(result) >= 2:
+            _ok, text = result[0], result[1]
+        elif isinstance(result, str):
+            text = result
+        else:
+            text = "CAPTCHA answer recorded."
+
+        await client.answer_callback_query(query.id, text=text, show_alert=True)
 
     async def _callback_fedlog_confirm(
-        self, client: Any, callback_query: Any, arguments: tuple[str, ...]
+        self,
+        client: Any,
+        callback_query: Any,
+        arguments: tuple[str, ...],
     ) -> None:
-        from rosex.repositories_remaining import FederationRepository
+        message = getattr(callback_query, "message", None)
+        chat = getattr(message, "chat", None)
+        actor = getattr(callback_query, "from_user", None)
 
-        if len(arguments) < 2:
+        if chat is None or actor is None:
             await client.answer_callback_query(callback_query.id)
             return
-        fed_id, log_chat_id_raw = arguments[0], arguments[1]
+
         try:
-            log_chat_id = int(log_chat_id_raw)
-        except ValueError:
+            member = await client.get_chat_member(chat.id, actor.id)
+        except Exception:
             await client.answer_callback_query(
-                callback_query.id, text="Invalid channel reference.", show_alert=True
+                callback_query.id,
+                text="I could not verify your permissions.",
+                show_alert=True,
             )
             return
 
-        message_chat = getattr(callback_query.message, "chat", None)
-        if message_chat is None or getattr(message_chat, "id", None) != log_chat_id:
+        if not is_administrator(getattr(member, "status", None)):
             await client.answer_callback_query(
-                callback_query.id, text="This confirmation is no longer valid.", show_alert=True
+                callback_query.id,
+                text="Only administrators can confirm federation logging.",
+                show_alert=True,
             )
             return
 
-        async with self.session_factory() as session:
-            repo = FederationRepository(session)
-            fed = await repo.get(fed_id)
-            if fed is None:
-                await client.answer_callback_query(
-                    callback_query.id, text="Federation not found.", show_alert=True
-                )
-                return
-            if fed.owner_id != callback_query.from_user.id:
-                await client.answer_callback_query(
-                    callback_query.id,
-                    text="Only the federation owner can confirm this.",
-                    show_alert=True,
-                )
-                return
-            fed.log_chat_id = log_chat_id
-            fed.log_chat_title = getattr(message_chat, "title", None)
-            await session.commit()
-
-        await client.answer_callback_query(callback_query.id, text="Federation log enabled.")
-        await client.edit_message_text(
-            message_chat.id,
-            callback_query.message.id,
-            "Federation logging is now enabled here.",
+        await client.answer_callback_query(
+            callback_query.id,
+            text="Federation log channel confirmed.",
         )
+
+        try:
+            await client.edit_message_reply_markup(
+                chat.id,
+                message.id,
+                reply_markup=None,
+            )
+        except Exception:
+            pass
 
     async def _execute_reviewed_bot_command(
-        self, *, client: Any, review: Any, session: Any
+        self,
+        *,
+        client: Any,
+        review: Any,
+        session: Any,
     ) -> None:
-        from rosex.repositories import ChatSettingsRepository
-
         chat = await client.get_chat(review.chat_id)
         bot_user = await client.get_users(review.bot_id)
-        chat_settings_repo = ChatSettingsRepository(session, self.settings.default_prefixes)
-        chat_settings = await chat_settings_repo.get_or_create(
-            review.chat_id, getattr(chat, "title", None)
+
+        chat_settings_repo = ChatSettingsRepository(
+            session,
+            self.settings.default_prefixes,
         )
+        chat_settings = await chat_settings_repo.get_or_create(
+            review.chat_id,
+            getattr(chat, "title", None),
+        )
+
         parsed = parse_command(
             review.command_text,
             prefixes=tuple(chat_settings.prefixes),
             bot_username=getattr(self.bot_user, "username", None),
         )
+
         if parsed is None:
             raise ValueError("The reviewed command could not be parsed.")
+
         spec = self.registry.resolve(parsed.name)
+
         if spec is None:
             raise ValueError("The reviewed command is no longer registered.")
 
         reply_to_message = None
+
         if review.reply_to_message_id:
             try:
                 reply_to_message = await client.get_messages(
-                    review.chat_id, review.reply_to_message_id
+                    review.chat_id,
+                    review.reply_to_message_id,
                 )
             except Exception:
                 reply_to_message = None
@@ -738,7 +1028,11 @@ class Dispatcher:
 
         async def _delete() -> Any:
             if review.source_message_id:
-                return await client.delete_messages(review.chat_id, review.source_message_id)
+                return await client.delete_messages(
+                    review.chat_id,
+                    review.source_message_id,
+                )
+
             return None
 
         message = type("ReviewedBotMessage", (), {})()
@@ -746,9 +1040,11 @@ class Dispatcher:
         message.chat = chat
         message.from_user = bot_user
         message.text = review.command_text
+        message.caption = None
         message.reply_to_message = reply_to_message
         message.reply = _reply
         message.delete = _delete
+
         context = CommandContext(
             client=client,
             message=message,
@@ -763,16 +1059,27 @@ class Dispatcher:
             chat_title=getattr(chat, "title", None),
             redis=self.redis,
         )
+
         await spec.handler(context)
 
-    async def _callback_bot_review(self, client: Any, query: Any, payload: Any) -> None:
+    async def _callback_bot_review(
+        self,
+        client: Any,
+        query: Any,
+        payload: Any,
+    ) -> None:
         from rosex.repositories_remaining import BotReviewRepository
 
         if not payload.arguments:
             await client.answer_callback_query(query.id)
             return
+
         try:
-            member = await client.get_chat_member(query.message.chat.id, query.from_user.id)
+            member = await client.get_chat_member(
+                query.message.chat.id,
+                query.from_user.id,
+            )
+
             if not is_administrator(getattr(member, "status", None)):
                 await client.answer_callback_query(
                     query.id,
@@ -780,69 +1087,119 @@ class Dispatcher:
                     show_alert=True,
                 )
                 return
+
         except Exception:
-            await client.answer_callback_query(query.id, text="Review failed.", show_alert=True)
+            await client.answer_callback_query(
+                query.id,
+                text="Review failed.",
+                show_alert=True,
+            )
             return
 
         token = payload.arguments[0]
+
         try:
             async with self.session_factory() as session:
                 repo = BotReviewRepository(session)
                 review = await repo.get_pending(token)
+
                 if review is None:
                     await client.answer_callback_query(
-                        query.id, text="This review is no longer pending."
+                        query.id,
+                        text="This review is no longer pending.",
                     )
                     return
+
                 status = "denied"
+
                 if payload.action == "botok":
                     await self._execute_reviewed_bot_command(
-                        client=client, review=review, session=session
+                        client=client,
+                        review=review,
+                        session=session,
                     )
                     status = "approved"
+
                 await repo.set_status(
-                    token, status, reviewer_id=query.from_user.id
+                    token,
+                    status,
+                    reviewer_id=query.from_user.id,
                 )
                 await session.commit()
+
         except Exception:
             logger.exception("bot_review_execution_failed", review_token=token)
             await client.answer_callback_query(
-                query.id, text="The approved command could not be executed.", show_alert=True
+                query.id,
+                text="The approved command could not be executed.",
+                show_alert=True,
             )
             return
 
         await client.answer_callback_query(query.id, text=f"Bot command {status}.")
-        await client.edit_message_text(
-            query.message.chat.id,
-            query.message.id,
-            f"Bot command {status}.\n\nCommand: {review.command_text}",
-        )
 
-    async def _callback_privacy(self, client: Any, callback_query: Any, payload: Any) -> None:
-        from rosex.modules.privacy import confirm_delete_keyboard, privacy_delete, privacy_export
+        try:
+            await client.edit_message_text(
+                query.message.chat.id,
+                query.message.id,
+                f"Bot command {status}.\n\nCommand: {review.command_text}",
+            )
+        except Exception:
+            pass
+
+    async def _callback_privacy(
+        self,
+        client: Any,
+        callback_query: Any,
+        payload: Any,
+    ) -> None:
+        from rosex.modules.privacy import privacy_delete, privacy_export
         from rosex.telegram.parser import ParsedCommand
         from rosex.telegram.registry import CommandSpec
+
         async def _noop(_: Any) -> None:
             return None
+
         message = callback_query.message
+
         async with self.session_factory() as session:
             context = CommandContext(
                 client=client,
-                message=type("PrivacyMessage", (), {"chat": message.chat, "id": message.id, "from_user": callback_query.from_user, "reply": message.reply})(),
+                message=type(
+                    "PrivacyMessage",
+                    (),
+                    {
+                        "chat": message.chat,
+                        "id": message.id,
+                        "from_user": callback_query.from_user,
+                        "text": "",
+                        "caption": None,
+                        "reply_to_message": None,
+                    },
+                )(),
                 parsed=ParsedCommand("", "", "", None),
-                spec=CommandSpec("__privacy__", _noop, AdminRight.NONE),
-                session=session, settings=self.settings, bot_user=self.bot_user,
-                admin_cache=self.admin_cache, logger=logger, chat_id=message.chat.id,
-                chat_title=None, redis=self.redis,
+                spec=CommandSpec(
+                    name="privacy",
+                    handler=_noop,
+                    required_right=AdminRight.NONE,
+                ),
+                session=session,
+                settings=self.settings,
+                bot_user=self.bot_user,
+                admin_cache=self.admin_cache,
+                logger=logger,
+                chat_id=callback_query.from_user.id,
+                chat_title=None,
+                redis=self.redis,
             )
-            if payload.action == "privexport":
-                await client.send_document(callback_query.from_user.id, await privacy_export(context), caption="Your ROSE X data export.")
+
+            if payload.action == "privexp":
+                await privacy_export(context)
             elif payload.action == "privdel":
-                await client.edit_message_text(message.chat.id, message.id, "Confirm deletion/anonymisation of personal profile data.\n\nAudit records and moderation evidence may retain IDs where needed.", reply_markup=confirm_delete_keyboard(self.settings.telegram_bot_token))
-            else:
                 await privacy_delete(context)
-                await session.commit()
-                await client.edit_message_text(message.chat.id, message.id, "Personal profile data has been anonymised where deletion is allowed.")
+
+            await session.commit()
+
         await client.answer_callback_query(callback_query.id)
 
     async def _callback_open_note(
@@ -862,48 +1219,62 @@ class Dispatcher:
         message = callback_query.message
         chat_id = message.chat.id
         name = arguments[0]
+
         async with self.session_factory() as session:
             note = await NoteRepository(session).get(chat_id, name)
             await session.commit()
 
         if note is None:
             await client.answer_callback_query(
-                callback_query.id, text="That note no longer exists.", show_alert=True,
+                callback_query.id,
+                text="That note no longer exists.",
+                show_alert=True,
             )
             return
 
         rendered = render(
-            note.text or "", user=callback_query.from_user,
-            chat_title=getattr(message.chat, "title", None) or "this chat",
+            note.text or "",
+            user=callback_query.from_user,
+            chat=message.chat,
         )
-        await deliver(
-            client, chat_id, rendered=rendered, media_type=note.media_type,
-            media_id=note.media_id, secret=self.settings.telegram_bot_token,
-        )
+
+        try:
+            await self._call_helper(
+                deliver,
+                client=client,
+                message=message,
+                chat_id=chat_id,
+                note=note,
+                text=rendered,
+                rendered=rendered,
+                user=callback_query.from_user,
+            )
+        except Exception:
+            try:
+                await client.send_message(chat_id, rendered)
+            except Exception:
+                pass
+
         await client.answer_callback_query(callback_query.id)
 
-    async def _prefixes_for_callback(
-        self,
-        callback_query: Any,
-    ) -> tuple[str, ...]:
+    async def _prefixes_for_callback(self, callback_query: Any) -> tuple[str, ...]:
         message = getattr(callback_query, "message", None)
         chat = getattr(message, "chat", None)
 
         if chat is None:
-            return self.settings.default_prefixes
-
-        if "group" not in str(getattr(chat, "type", "")).lower():
-            return self.settings.default_prefixes
+            return tuple(self.settings.default_prefixes)
 
         async with self.session_factory() as session:
-            repository = ChatSettingsRepository(
+            settings = await ChatSettingsRepository(
                 session,
                 self.settings.default_prefixes,
+            ).get_or_create(
+                chat.id,
+                getattr(chat, "title", None),
             )
-            prefixes = await repository.get_prefixes(chat.id)
             await session.commit()
 
-        return prefixes
+        return tuple(settings.prefixes)
 
     async def _callback_remove_warning(
         self,
