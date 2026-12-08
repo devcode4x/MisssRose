@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -8,7 +10,6 @@ from sqlalchemy import select
 from rosex.models_production import TranslationCache
 
 
-MENU_COMMANDS = frozenset()
 NATIVE_LANGUAGES = frozenset({"EN-GB", "EN-PT"})
 
 LANGUAGE_TO_TRANSLATE_CODE: dict[str, str] = {
@@ -45,9 +46,46 @@ LANGUAGE_TO_TRANSLATE_CODE: dict[str, str] = {
     "ZH-TW": "zh",
 }
 
+_PROTECTED_RE = re.compile(
+    r"```[\s\S]*?```"
+    r"|`[^`\n]+`"
+    r"|https?://\S+"
+    r"|t\.me/\S+"
+    r"|@\w{3,32}"
+    r"|(?<!\w)[/!.][A-Za-z][A-Za-z0-9_]*(?:@[A-Za-z0-9_]{5,32})?"
+    r"|-100\d{8,20}"
+    r"|(?<!\w)\d{5,20}(?!\w)"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProtectedText:
+    text: str
+    values: dict[str, str]
+
 
 def source_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def protect_text(text: str) -> ProtectedText:
+    values: dict[str, str] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        token = f"__ROSEX_TOKEN_{len(values)}__"
+        values[token] = match.group(0)
+        return token
+
+    return ProtectedText(_PROTECTED_RE.sub(replace, text), values)
+
+
+def restore_text(text: str, values: dict[str, str]) -> str:
+    restored = text
+
+    for token, value in values.items():
+        restored = restored.replace(token, value)
+
+    return restored
 
 
 async def resolve_language(context: Any) -> str:
@@ -59,22 +97,14 @@ async def resolve_language(context: Any) -> str:
     return getattr(settings_row, "language_code", "EN-GB") or "EN-GB"
 
 
-def should_translate(context: Any, text: str, language: str) -> bool:
+def should_translate(text: str, language: str) -> bool:
     if not text.strip():
         return False
 
     if language in NATIVE_LANGUAGES:
         return False
 
-    if language not in LANGUAGE_TO_TRANSLATE_CODE:
-        return False
-
-    command_name = getattr(getattr(context, "spec", None), "name", "")
-
-    if command_name in MENU_COMMANDS:
-        return False
-
-    return True
+    return language in LANGUAGE_TO_TRANSLATE_CODE
 
 
 async def _cached(session: Any, language: str, digest: str) -> str | None:
@@ -103,7 +133,6 @@ async def _store(
             translated_text=translated,
         )
     )
-
     await session.flush()
 
 
@@ -154,31 +183,52 @@ async def _translate(client: Any, text: str, target: str) -> str | None:
     return None
 
 
-async def translate_outgoing_text(context: Any, text: str) -> str:
-    language = await resolve_language(context)
-
-    if not should_translate(context, text, language):
+async def translate_text_for_language(
+    *,
+    client: Any,
+    session: Any,
+    language: str,
+    text: str,
+) -> str:
+    if not should_translate(text, language):
         return text
 
-    target = LANGUAGE_TO_TRANSLATE_CODE[language]
     digest = source_hash(text)
 
     try:
-        cached = await _cached(context.session, language, digest)
+        cached = await _cached(session, language, digest)
     except Exception:
         cached = None
 
     if cached:
         return cached
 
-    translated = await _translate(context.client, text, target)
+    protected = protect_text(text)
+    target = LANGUAGE_TO_TRANSLATE_CODE[language]
+    translated = await _translate(client, protected.text, target)
 
-    if not translated or translated == text:
+    if not translated:
+        return text
+
+    restored = restore_text(translated, protected.values)
+
+    if not restored or restored == text:
         return text
 
     try:
-        await _store(context.session, language, digest, text, translated)
+        await _store(session, language, digest, text, restored)
     except Exception:
-        return translated
+        return restored
 
-    return translated
+    return restored
+
+
+async def translate_outgoing_text(context: Any, text: str) -> str:
+    language = await resolve_language(context)
+
+    return await translate_text_for_language(
+        client=context.client,
+        session=context.session,
+        language=language,
+        text=text,
+)
