@@ -2,12 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from rosex.modules.languages import callback_secret
 from rosex.telegram.registry import CommandRegistry
 from rosex.ui import keyboards, pages
-from rosex.ui.catalog import LIVE_MODULES, PLANNED_MODULES
+from rosex.ui.catalog import LIVE_MODULES, MODULES_BY_KEY, PLANNED_MODULES
 from rosex.ui.widget import WidgetTooLargeError, build_status_widget
 
+
 _SOURCE = "https://missrose.org/docs/basics"
+
+
+def _is_group_chat(chat: Any) -> bool:
+    return "group" in str(getattr(chat, "type", "")).lower()
 
 
 def register_help_commands(registry: CommandRegistry) -> None:
@@ -20,19 +26,27 @@ def register_help_commands(registry: CommandRegistry) -> None:
     async def start_command(context: Any) -> None:
         settings = await context.chat_settings()
         prefixes = tuple(settings.prefixes)
+        secret = callback_secret(context.settings)
 
         argument = context.parsed.arguments.strip()
 
         if argument.startswith("connect_"):
+            token = argument.removeprefix("connect_").strip()
+
             await context.reply(
-                "Send /connect followed by the group ID to finish "
-                "connecting, for example:\n"
-                f"/connect {argument.removeprefix('connect_')}"
+                "**Connection Setup**\n"
+                "\n"
+                "To finish connecting this private chat to a group, send:\n"
+                "\n"
+                f"`/connect {token}`\n"
+                "\n"
+                "After connecting, supported group-management commands can be "
+                "used here privately."
             )
             return
 
         if argument.casefold() == "help":
-            await _send_help_home(context, page=0)
+            await _send_help_home(context)
             return
 
         await context.reply(
@@ -42,8 +56,9 @@ def register_help_commands(registry: CommandRegistry) -> None:
                 prefixes,
             ),
             reply_markup=keyboards.start_keyboard(
-                context.settings.telegram_bot_token,
+                secret,
                 getattr(context.bot_user, "username", None),
+                in_group=_is_group_chat(context.message_chat),
             ),
         )
 
@@ -51,22 +66,21 @@ def register_help_commands(registry: CommandRegistry) -> None:
         "help",
         aliases=("commands", "menu"),
         disableable=True,
-        summary="Open the interactive help centre.",
+        summary="Open the complete one-page Help centre.",
         source=_SOURCE,
     )
     async def help_command(context: Any) -> None:
         query = context.parsed.arguments.strip().casefold()
+        secret = callback_secret(context.settings)
 
         if query:
-            from rosex.ui.catalog import MODULES_BY_KEY
-
             match = MODULES_BY_KEY.get(query)
 
             if match is None:
                 match = next(
                     (
                         module
-                        for module in LIVE_MODULES + PLANNED_MODULES
+                        for module in (*LIVE_MODULES, *PLANNED_MODULES)
                         if module.title.casefold() == query
                     ),
                     None,
@@ -74,29 +88,40 @@ def register_help_commands(registry: CommandRegistry) -> None:
 
             if match is not None and match.is_live:
                 settings = await context.chat_settings()
-                total = _module_pages(match)
 
                 await context.reply(
                     pages.module_text(
                         match,
                         tuple(settings.prefixes),
                         0,
-                        total,
+                        1,
                     ),
                     reply_markup=keyboards.module_keyboard(
-                        context.settings.telegram_bot_token,
+                        secret,
                         match,
                         0,
-                        total,
+                        1,
                     ),
                 )
                 return
 
             if match is not None:
-                await context.reply(pages.planned_module_text(match))
+                await context.reply(
+                    pages.planned_module_text(match),
+                    reply_markup=keyboards.planned_keyboard(secret),
+                )
                 return
 
-        await _send_help_home(context, page=0)
+            await context.reply(
+                "**Help module not found**\n"
+                "\n"
+                f"I could not find a Help module named `{query}`.\n"
+                "\n"
+                "Use `/help` to open the complete Help centre."
+            )
+            return
+
+        await _send_help_home(context)
 
     @registry.command(
         "widget",
@@ -115,7 +140,11 @@ def register_help_commands(registry: CommandRegistry) -> None:
         except WidgetTooLargeError as error:
             context.logger.warning("widget_build_failed", error=str(error))
             await context.reply(
-                "The status widget could not be prepared right now."
+                "**Widget unavailable**\n"
+                "\n"
+                "The ROSE X status widget could not be prepared right now.\n"
+                "\n"
+                "Use `/help` to open the full command menu instead."
             )
             return
 
@@ -130,41 +159,47 @@ def register_help_commands(registry: CommandRegistry) -> None:
         except Exception:
             context.logger.warning("widget_send_failed")
             await context.reply(
-                "Your Telegram app or this account does not support HTML "
-                "widgets yet. Use /help for the full command menu."
+                "**Widget not supported**\n"
+                "\n"
+                "Your Telegram app or account does not support HTML widgets yet.\n"
+                "\n"
+                "Use `/help` to open the complete ROSE X Help centre."
             )
 
 
 def _command_count(context: Any) -> int:
     counted = getattr(context, "registry_command_count", None)
+
     if isinstance(counted, int) and counted > 0:
         return counted
+
     return sum(len(module.commands) for module in LIVE_MODULES)
 
 
 def _module_pages(module: Any) -> int:
-    total = len(module.commands)
-    per_page = pages.COMMANDS_PER_PAGE
-    return max(1, (total + per_page - 1) // per_page)
+    del module
+    return 1
 
 
-async def _send_help_home(context: Any, page: int) -> None:
+async def _send_help_home(context: Any, page: int = 0) -> None:
+    del page
+
     settings = await context.chat_settings()
-    chunks = keyboards.chunk_modules(LIVE_MODULES)
-    page = max(0, min(page, len(chunks) - 1))
+    secret = callback_secret(context.settings)
 
     await context.reply(
         pages.help_home_text(
             len(LIVE_MODULES),
             len(PLANNED_MODULES),
             tuple(settings.prefixes),
-            page,
-            len(chunks),
+            0,
+            1,
         ),
         reply_markup=keyboards.help_home_keyboard(
-            context.settings.telegram_bot_token,
-            chunks[page],
-            page,
-            len(chunks),
+            secret,
+            LIVE_MODULES,
+            0,
+            1,
+            planned=PLANNED_MODULES,
         ),
-    )
+                )
