@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from vekgram.enums import ButtonStyle
-from vekgram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from vekgram.types import InlineKeyboardMarkup
 
 from rosex.repositories_remaining import BotReviewRepository
-from rosex.telegram.callbacks import encode_callback
+from rosex.ui.buttons import signed_button
 
 
 async def create_bot_review(
@@ -25,25 +24,21 @@ async def create_bot_review(
     )
 
     keyboard = InlineKeyboardMarkup(
-        [[
-            InlineKeyboardButton(
-                "Approve",
-                callback_data=encode_callback(context.settings.telegram_bot_token, "botok", review.token),
-                style=ButtonStyle.SUCCESS,
-            ),
-            InlineKeyboardButton(
-                "Deny",
-                callback_data=encode_callback(context.settings.telegram_bot_token, "botno", review.token),
-                style=ButtonStyle.DANGER,
-            ),
-        ]]
+        [
+            [
+                signed_button(context.settings, "Approve", "botok", review.token),
+                signed_button(context.settings, "Deny", "botno", review.token),
+            ]
+        ]
     )
 
-    await context.client.send_message(
-        context.chat_id,
-        "A bot requested an admin command.\n\n"
-        f"Bot ID: {context.actor.id}\n"
-        f"Command: {command_text}\n\n"
-        "An administrator must approve it.",
+    await context.reply(
+        "**Bot command review required**\n"
+        "\n"
+        "Another bot tried to run an administrator command. Review the command "
+        "before ROSE X executes it.\n"
+        "\n"
+        f"**Bot ID:** `{context.actor.id}`\n"
+        f"**Command:** `{command_text}`",
         reply_markup=keyboard,
     )
