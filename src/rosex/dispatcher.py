@@ -11,6 +11,7 @@ from vekgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from rosex.config import Settings
 from rosex.modules.antiflood import handle_antiflood
+from rosex.services.audit import record_audit_event
 from rosex.modules.antiraid import handle_antiraid_join
 from rosex.modules.blocklists import handle_blocklists
 from rosex.modules.captcha import handle_captcha_join, handle_captcha_join_request
