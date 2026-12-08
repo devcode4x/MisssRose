@@ -13,20 +13,14 @@ from vekgram.types import (
 from rosex.telegram.callbacks import encode_callback
 from rosex.ui.catalog import HelpModule
 
-# Three columns keeps every label readable on a 360px phone.
-COLUMNS = 1
 
-# Kept for backwards compatibility with older imports and tests.
-# The help home screen no longer paginates; every module is shown at once.
+COLUMNS = 3
 MODULES_PER_PAGE = 512
-
-# Every inline button in ROSE X uses one consistent, high-contrast style.
+COMMANDS_PER_PAGE = 512
 STYLE = ButtonStyle.DANGER
 
 
 def separator(text: str) -> list[InlineKeyboardButton]:
-    """A non-clickable section header row."""
-
     return [
         InlineKeyboardButton(
             text,
@@ -36,12 +30,14 @@ def separator(text: str) -> list[InlineKeyboardButton]:
     ]
 
 
+def header(text: str) -> list[InlineKeyboardButton]:
+    return separator(text)
+
+
 def module_button(
     secret: str,
     module: HelpModule,
 ) -> InlineKeyboardButton:
-    """One module entry on the help home screen."""
-
     if module.is_live:
         return InlineKeyboardButton(
             module.title,
@@ -62,27 +58,58 @@ def grid(
     modules: Sequence[HelpModule],
     columns: int = COLUMNS,
 ) -> list[list[InlineKeyboardButton]]:
-    """Lay modules out in fixed-width rows."""
-
     rows: list[list[InlineKeyboardButton]] = []
-    row: list[InlineKeyboardButton] = []
 
-    for module in modules:
-        row.append(module_button(secret, module))
-
-        if len(row) == columns:
-            rows.append(row)
-            row = []
-
-    if row:
-        rows.append(row)
+    for index in range(0, len(modules), columns):
+        rows.append(
+            [
+                module_button(secret, module)
+                for module in modules[index : index + columns]
+            ]
+        )
 
     return rows
 
 
-def home_row(secret: str) -> list[InlineKeyboardButton]:
-    """Back-to-home navigation used by every sub-screen."""
+def navigation_row(
+    secret: str,
+    *,
+    back_action: str | None = None,
+    back_arguments: Sequence[str] = (),
+    include_home: bool = True,
+) -> list[InlineKeyboardButton]:
+    row: list[InlineKeyboardButton] = []
 
+    if back_action is not None:
+        row.append(
+            InlineKeyboardButton(
+                "Back",
+                callback_data=encode_callback(secret, back_action, *back_arguments),
+                style=STYLE,
+            )
+        )
+
+    if include_home:
+        row.append(
+            InlineKeyboardButton(
+                "Home",
+                callback_data=encode_callback(secret, "help", "0"),
+                style=STYLE,
+            )
+        )
+
+    row.append(
+        InlineKeyboardButton(
+            "Close",
+            callback_data=encode_callback(secret, "close"),
+            style=STYLE,
+        )
+    )
+
+    return row
+
+
+def home_row(secret: str) -> list[InlineKeyboardButton]:
     return [
         InlineKeyboardButton(
             "Back to Help",
@@ -105,13 +132,10 @@ def help_home_keyboard(
     *,
     planned: Sequence[HelpModule] = (),
 ) -> InlineKeyboardMarkup:
-    """Every help module on a single screen.
-
-    `page` and `total_pages` are accepted so existing call sites and tests
-    keep working, but they are ignored: there is no pagination any more.
-    """
+    del page, total_pages
 
     rows: list[list[InlineKeyboardButton]] = []
+
     rows.append(separator("ROSE X Help Centre"))
     rows.extend(grid(secret, modules))
 
@@ -143,7 +167,7 @@ def module_keyboard(
     page: int = 0,
     total_pages: int = 1,
 ) -> InlineKeyboardMarkup:
-    """A module detail screen: examples plus navigation."""
+    del page, total_pages
 
     rows: list[list[InlineKeyboardButton]] = [separator(module.title)]
 
@@ -158,6 +182,17 @@ def module_keyboard(
             ]
         )
 
+    if module.source:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "Official documentation",
+                    url=module.source,
+                    style=STYLE,
+                )
+            ]
+        )
+
     rows.append(home_row(secret))
 
     return InlineKeyboardMarkup(rows)
@@ -167,8 +202,6 @@ def examples_keyboard(
     secret: str,
     module: HelpModule,
 ) -> InlineKeyboardMarkup:
-    """Examples screen for one module."""
-
     return InlineKeyboardMarkup(
         [
             separator(f"{module.title}: examples"),
@@ -189,20 +222,41 @@ def examples_keyboard(
     )
 
 
-def planned_keyboard(secret: str) -> InlineKeyboardMarkup:
-    """Screen listing modules that are not released yet."""
+def example_keyboard(
+    secret: str,
+    module: HelpModule,
+    index: int = 0,
+    total: int = 1,
+    command_text: str = "",
+) -> InlineKeyboardMarkup:
+    del index, total, command_text
+    return examples_keyboard(secret, module)
 
-    return InlineKeyboardMarkup([separator("Coming soon"), home_row(secret)])
+
+def planned_keyboard(
+    secret: str,
+    modules: Sequence[HelpModule] = (),
+    page: int = 0,
+    total_pages: int = 1,
+) -> InlineKeyboardMarkup:
+    del page, total_pages
+
+    rows: list[list[InlineKeyboardButton]] = [separator("Coming soon")]
+
+    if modules:
+        rows.extend(grid(secret, modules))
+
+    rows.append(home_row(secret))
+
+    return InlineKeyboardMarkup(rows)
 
 
 def start_keyboard(
     secret: str,
     bot_username: str | None,
     *,
-    in_group: bool,
+    in_group: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Welcome panel buttons."""
-
     rows: list[list[InlineKeyboardButton]] = []
 
     if bot_username:
@@ -268,27 +322,24 @@ def language_keyboard(
     columns: int = 2,
     show_back: bool = True,
 ) -> InlineKeyboardMarkup:
-    """Every supported language on a single screen."""
-
     rows: list[list[InlineKeyboardButton]] = [separator("Select a language")]
-    row: list[InlineKeyboardButton] = []
 
-    for code, label in languages.items():
-        marker = "• " if code == current else ""
+    items = list(languages.items())
 
-        row.append(
-            InlineKeyboardButton(
-                f"{marker}{label}",
-                callback_data=encode_callback(secret, "lset", code),
-                style=STYLE,
+    for index in range(0, len(items), columns):
+        row: list[InlineKeyboardButton] = []
+
+        for code, label in items[index : index + columns]:
+            marker = "• " if code == current else ""
+
+            row.append(
+                InlineKeyboardButton(
+                    f"{marker}{label}",
+                    callback_data=encode_callback(secret, "lset", code),
+                    style=STYLE,
+                )
             )
-        )
 
-        if len(row) == columns:
-            rows.append(row)
-            row = []
-
-    if row:
         rows.append(row)
 
     if show_back:
@@ -308,26 +359,24 @@ def language_keyboard(
 
 
 def copy_row(secret: str, label: str, value: str) -> list[InlineKeyboardButton]:
-    """A tap-to-copy button, with a safe fallback on older clients."""
+    del secret
+
+    copy_value: Any = value
 
     try:
         from vekgram.types import CopyTextButton
 
-        return [
-            InlineKeyboardButton(
-                label,
-                copy_text=CopyTextButton(text=value),
-                style=STYLE,
-            )
-        ]
+        copy_value = CopyTextButton(text=value)
     except Exception:
-        return [
-            InlineKeyboardButton(
-                label,
-                callback_data=encode_callback(secret, "nop"),
-                style=STYLE,
-            )
-        ]
+        copy_value = value
+
+    return [
+        InlineKeyboardButton(
+            label,
+            copy_text=copy_value,
+            style=STYLE,
+        )
+    ]
 
 
 def info_keyboard(
@@ -336,8 +385,6 @@ def info_keyboard(
     user_id: int,
     chat_id: int | None = None,
 ) -> InlineKeyboardMarkup:
-    """Keyboard attached to /info and /id style responses."""
-
     rows: list[list[InlineKeyboardButton]] = [
         copy_row(secret, f"Copy user ID: {user_id}", str(user_id))
     ]
@@ -365,8 +412,6 @@ def confirm_keyboard(
     action: str,
     *arguments: str,
 ) -> InlineKeyboardMarkup:
-    """A two-button confirmation prompt."""
-
     return InlineKeyboardMarkup(
         [
             [
@@ -383,4 +428,69 @@ def confirm_keyboard(
             ]
         ]
     )
-    
+
+
+def page_keyboard(secret: str, page_key: str) -> InlineKeyboardMarkup:
+    del page_key
+
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "Help Menu",
+                    callback_data=encode_callback(secret, "help", "0"),
+                    style=STYLE,
+                ),
+                InlineKeyboardButton(
+                    "Close",
+                    callback_data=encode_callback(secret, "close"),
+                    style=STYLE,
+                ),
+            ]
+        ]
+    )
+
+
+def chunk_modules(
+    modules: Sequence[HelpModule],
+    per_page: int = MODULES_PER_PAGE,
+) -> tuple[tuple[HelpModule, ...], ...]:
+    del per_page
+    return (tuple(modules),)
+
+
+def rows_from_buttons(
+    buttons: Sequence[InlineKeyboardButton],
+    *,
+    columns: int = COLUMNS,
+) -> list[list[InlineKeyboardButton]]:
+    return [
+        list(buttons[index : index + columns])
+        for index in range(0, len(buttons), columns)
+    ]
+
+
+def as_markup(rows: Sequence[Sequence[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([list(row) for row in rows])
+
+
+def is_markup_equal(first: Any, second: Any) -> bool:
+    def shape(markup: Any) -> list[list[tuple[Any, ...]]]:
+        if markup is None:
+            return []
+
+        return [
+            [
+                (
+                    button.text,
+                    getattr(button, "callback_data", None),
+                    getattr(button, "url", None),
+                    getattr(button, "copy_text", None),
+                    getattr(button, "style", None),
+                )
+                for button in row
+            ]
+            for row in markup.inline_keyboard
+        ]
+
+    return shape(first) == shape(second)
