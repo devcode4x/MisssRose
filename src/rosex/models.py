@@ -16,6 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+
 DEFAULT_LOG_CATEGORIES = [
     "settings",
     "admin",
@@ -97,37 +98,65 @@ class ChatSettings(Base):
     )
 
     private_notes: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False,
+        Boolean,
+        default=False,
+        nullable=False,
     )
     welcome_enabled: Mapped[bool] = mapped_column(
-        Boolean, default=True, nullable=False,
+        Boolean,
+        default=True,
+        nullable=False,
     )
     welcome_text: Mapped[str | None] = mapped_column(Text)
     welcome_media_type: Mapped[str | None] = mapped_column(String(16))
     welcome_media_id: Mapped[str | None] = mapped_column(String(256))
     goodbye_enabled: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False,
+        Boolean,
+        default=False,
+        nullable=False,
     )
     goodbye_text: Mapped[str | None] = mapped_column(Text)
     goodbye_media_type: Mapped[str | None] = mapped_column(String(16))
     goodbye_media_id: Mapped[str | None] = mapped_column(String(256))
     clean_welcome: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False,
+        Boolean,
+        default=False,
+        nullable=False,
     )
     lock_warns: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False,
+        Boolean,
+        default=False,
+        nullable=False,
     )
     language_code: Mapped[str] = mapped_column(
-        String(16), default="EN-GB", nullable=False,
+        String(16),
+        default="EN-GB",
+        nullable=False,
     )
     bot2bot_mode: Mapped[str] = mapped_column(
-        String(16), default="off", nullable=False,
+        String(16),
+        default="off",
+        nullable=False,
     )
     bot2bot_skip_review: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False,
+        Boolean,
+        default=False,
+        nullable=False,
     )
     silent_actions: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False,
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    allow_member_export: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    admins_can_set_log: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -155,6 +184,22 @@ class ChatSettings(Base):
             "warn_expiry_seconds": self.warn_expiry_seconds,
             "reports_enabled": self.reports_enabled,
             "admin_error": self.admin_error,
+            "anonymous_admin_trust": self.anonymous_admin_trust,
+            "disable_delete": self.disable_delete,
+            "disable_admin": self.disable_admin,
+            "anti_channel_pin": self.anti_channel_pin,
+            "clean_linked": self.clean_linked,
+            "private_notes": self.private_notes,
+            "welcome_enabled": self.welcome_enabled,
+            "goodbye_enabled": self.goodbye_enabled,
+            "clean_welcome": self.clean_welcome,
+            "lock_warns": self.lock_warns,
+            "language_code": self.language_code,
+            "bot2bot_mode": self.bot2bot_mode,
+            "bot2bot_skip_review": self.bot2bot_skip_review,
+            "silent_actions": self.silent_actions,
+            "allow_member_export": self.allow_member_export,
+            "admins_can_set_log": self.admins_can_set_log,
         }
 
 
