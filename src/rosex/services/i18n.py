@@ -7,20 +7,41 @@ from sqlalchemy import select
 
 from rosex.models_production import TranslationCache
 
-# Screens that are always rendered in their authored language, because their
-# buttons, callbacks and command syntax must stay stable.
-MENU_COMMANDS = frozenset({"start", "help", "commands", "menu", "widget"})
 
-# Languages that need no translation at all.
+MENU_COMMANDS = frozenset()
 NATIVE_LANGUAGES = frozenset({"EN-GB", "EN-PT"})
 
 LANGUAGE_TO_TRANSLATE_CODE: dict[str, str] = {
-    "AR": "ar", "AZ": "az", "BE": "be", "BG": "bg", "CKB": "ku",
-    "DE": "de", "EN-GB": "en", "EN-PT": "en", "ES": "es", "ES-AR": "es",
-    "FA": "fa", "FIL": "fil", "FR": "fr", "HE": "he", "ID": "id",
-    "IT": "it", "ML-IN": "ml", "MS": "ms", "NL": "nl", "PL": "pl",
-    "PT": "pt", "PT-BR": "pt", "RU": "ru", "SH": "sr", "TA": "ta",
-    "TR": "tr", "UK": "uk", "UZ": "uz", "VI": "vi", "ZH-CN": "zh",
+    "AR": "ar",
+    "AZ": "az",
+    "BE": "be",
+    "BG": "bg",
+    "CKB": "ku",
+    "DE": "de",
+    "EN-GB": "en",
+    "EN-PT": "en",
+    "ES": "es",
+    "ES-AR": "es",
+    "FA": "fa",
+    "FIL": "fil",
+    "FR": "fr",
+    "HE": "he",
+    "ID": "id",
+    "IT": "it",
+    "ML-IN": "ml",
+    "MS": "ms",
+    "NL": "nl",
+    "PL": "pl",
+    "PT": "pt",
+    "PT-BR": "pt",
+    "RU": "ru",
+    "SH": "sr",
+    "TA": "ta",
+    "TR": "tr",
+    "UK": "uk",
+    "UZ": "uz",
+    "VI": "vi",
+    "ZH-CN": "zh",
     "ZH-TW": "zh",
 }
 
@@ -30,8 +51,6 @@ def source_hash(text: str) -> str:
 
 
 async def resolve_language(context: Any) -> str:
-    """The language configured for the chat the command targets."""
-
     try:
         settings_row = await context.chat_settings()
     except Exception:
@@ -41,8 +60,6 @@ async def resolve_language(context: Any) -> str:
 
 
 def should_translate(context: Any, text: str, language: str) -> bool:
-    """Translate normal replies, in groups and in private chats alike."""
-
     if not text.strip():
         return False
 
@@ -67,6 +84,7 @@ async def _cached(session: Any, language: str, digest: str) -> str | None:
             TranslationCache.source_hash == digest,
         )
     )
+
     return result.scalar_one_or_none()
 
 
@@ -85,42 +103,58 @@ async def _store(
             translated_text=translated,
         )
     )
-    await session.commit()
+
+    await session.flush()
 
 
 async def _translate(client: Any, text: str, target: str) -> str | None:
-    """Use the client's translation method when the build provides one."""
+    method = getattr(client, "translate_text", None)
 
-    for name in ("translate_text", "translate_message_text"):
-        method = getattr(client, name, None)
+    if method is None:
+        return None
 
-        if method is None:
-            continue
-
+    try:
+        result = await method(text=text, to_lang=target)
+    except TypeError:
         try:
-            result = await method(text=text, to_language_code=target)
-        except TypeError:
-            try:
-                result = await method(text, target)
-            except Exception:
-                continue
+            result = await method(text, target)
         except Exception:
-            continue
+            return None
+    except Exception:
+        return None
 
-        if isinstance(result, str) and result.strip():
-            return result
+    if isinstance(result, str):
+        candidate = result.strip()
+        return candidate or None
 
-        candidate = getattr(result, "text", None)
+    if isinstance(result, (list, tuple)):
+        if not result:
+            return None
 
-        if isinstance(candidate, str) and candidate.strip():
-            return candidate
+        first = result[0]
+
+        if isinstance(first, str):
+            candidate = first.strip()
+            return candidate or None
+
+        candidate = getattr(first, "text", None)
+
+        if isinstance(candidate, str):
+            candidate = candidate.strip()
+            return candidate or None
+
+        return None
+
+    candidate = getattr(result, "text", None)
+
+    if isinstance(candidate, str):
+        candidate = candidate.strip()
+        return candidate or None
 
     return None
 
 
 async def translate_outgoing_text(context: Any, text: str) -> str:
-    """Return `text` in the chat's configured language, or unchanged."""
-
     language = await resolve_language(context)
 
     if not should_translate(context, text, language):
@@ -145,7 +179,6 @@ async def translate_outgoing_text(context: Any, text: str) -> str:
     try:
         await _store(context.session, language, digest, text, translated)
     except Exception:
-        pass
+        return translated
 
     return translated
-        
