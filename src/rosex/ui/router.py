@@ -22,6 +22,9 @@ HANDLED_ACTIONS = frozenset(
         "lset",
         "close",
         "nop",
+        "cp",
+        "cc",
+        "cdis",
     }
 )
 
@@ -59,8 +62,13 @@ class MenuRouter:
             await self._answer(client, callback_query, "Copied.")
             return
 
-        if action == "close":
-            await self._close(client, callback_query)
+                if action in {"cp", "cc", "cdis"}:
+            await self._connection_panel(
+                client,
+                callback_query,
+                action,
+                arguments,
+            )
             return
 
         if action == "soon":
@@ -293,48 +301,122 @@ class MenuRouter:
 
     # ----- helpers --------------------------------------------------
 
-    async def _edit(
-        self,
-        client: Any,
-        message: Any,
-        text: str,
-        markup: Any,
-    ) -> None:
-        try:
-            await client.edit_message_text(
-                message.chat.id,
-                message.id,
-                text,
-                reply_markup=markup,
-            )
-        except Exception:
-            # Telegram rejects an edit when nothing changed; that is harmless.
-            pass
-
-    async def _answer(
+        async def _connection_panel(
         self,
         client: Any,
         callback_query: Any,
-        text: str | None = None,
-        *,
-        alert: bool = False,
+        action: str,
+        arguments: tuple[str, ...],
     ) -> None:
-        try:
-            await client.answer_callback_query(
-                callback_query.id,
-                text=text,
-                show_alert=alert,
-            )
-        except Exception:
-            pass
+        from rosex.ui.connect_panel import (
+            CATEGORIES_BY_KEY,
+            category_keyboard,
+            category_text,
+            panel_keyboard,
+            panel_text,
+            resolve_access,
+        )
 
-    async def _close(self, client: Any, callback_query: Any) -> None:
+        if not arguments:
+            await self._answer(client, callback_query, "Expired.", alert=True)
+            return
+
+        try:
+            chat_id = int(arguments[0])
+        except ValueError:
+            await self._answer(client, callback_query, "Expired.", alert=True)
+            return
+
+        actor = getattr(callback_query, "from_user", None)
         message = callback_query.message
 
-        try:
-            await client.delete_messages(message.chat.id, message.id)
-        except Exception:
-            await self._edit(client, message, "Closed.", None)
+        if actor is None:
+            await self._answer(client, callback_query, "Expired.", alert=True)
+            return
 
+        access = await resolve_access(client, chat_id, actor.id)
+
+        if not access.is_admin:
+            await self._answer(
+                client,
+                callback_query,
+                "You are no longer an administrator in that group.",
+                alert=True,
+            )
+            return
+
+        try:
+            chat = await client.get_chat(chat_id)
+            chat_title = getattr(chat, "title", None)
+        except Exception:
+            chat_title = None
+
+        class _Settings:
+            callback_secret = self.secret
+            telegram_bot_token = self.secret
+
+        settings = _Settings()
+
+        if action == "cdis":
+            if self.session_factory is not None:
+                from rosex.repositories import ConnectionRepository
+
+                async with self.session_factory() as session:
+                    await ConnectionRepository(session).disconnect(actor.id)
+                    await session.commit()
+
+            await self._edit(
+                client,
+                message,
+                "**Disconnected**\n\n"
+                f"• **Group:** {chat_title or chat_id}\n"
+                f"• **Chat ID:** `{chat_id}`",
+                None,
+            )
+            await self._answer(client, callback_query, "Disconnected.")
+            return
+
+        if action == "cc":
+            key = arguments[1] if len(arguments) > 1 else ""
+            category = CATEGORIES_BY_KEY.get(key)
+
+            if category is None:
+                await self._answer(
+                    client,
+                    callback_query,
+                    "That section no longer exists.",
+                    alert=True,
+                )
+                return
+
+            await self._edit(
+                client,
+                message,
+                category_text(
+                    category=category,
+                    access=access,
+                    chat_title=chat_title,
+                    chat_id=chat_id,
+                ),
+                category_keyboard(settings, chat_id),
+            )
+            await self._answer(client, callback_query)
+            return
+
+        first = getattr(actor, "first_name", "") or ""
+        last = getattr(actor, "last_name", "") or ""
+
+        await self._edit(
+            client,
+            message,
+            panel_text(
+                chat_title=chat_title,
+                chat_id=chat_id,
+                access=access,
+                user_name=f"{first} {last}".strip() or "Unknown",
+                user_id=actor.id,
+            ),
+            panel_keyboard(settings, chat_id, access),
+        )
         await self._answer(client, callback_query)
         
