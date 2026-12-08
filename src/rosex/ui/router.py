@@ -10,6 +10,7 @@ from rosex.ui.catalog import (
     PLANNED_MODULES,
 )
 
+
 HANDLED_ACTIONS = frozenset(
     {
         "help",
@@ -30,7 +31,7 @@ HANDLED_ACTIONS = frozenset(
 
 
 class MenuRouter:
-    """Renders every help screen and answers its callback queries."""
+    """Renders every help, language and connection callback screen."""
 
     def __init__(
         self,
@@ -59,10 +60,14 @@ class MenuRouter:
         message = callback_query.message
 
         if action == "nop":
-            await self._answer(client, callback_query, "Copied.")
+            await self._answer(client, callback_query, "Done.")
             return
 
-                if action in {"cp", "cc", "cdis"}:
+        if action == "close":
+            await self._close(client, callback_query)
+            return
+
+        if action in {"cp", "cc", "cdis"}:
             await self._connection_panel(
                 client,
                 callback_query,
@@ -163,8 +168,6 @@ class MenuRouter:
             )
             return
 
-    # ----- language -------------------------------------------------
-
     async def _show_language_menu(
         self,
         client: Any,
@@ -212,8 +215,7 @@ class MenuRouter:
             await self._answer(
                 client,
                 callback_query,
-                "You need the Change Group Info permission to change my "
-                "language in this chat.",
+                "You need the Change Group Info permission to change my language.",
                 alert=True,
             )
             return
@@ -270,6 +272,7 @@ class MenuRouter:
         async with self.session_factory() as session:
             repository = ChatSettingsRepository(session, self.default_prefixes)
             settings_row = await repository.get_or_create(chat_id)
+            await session.commit()
             return getattr(settings_row, "language_code", "EN-GB") or "EN-GB"
 
     async def _can_change_language(
@@ -299,9 +302,7 @@ class MenuRouter:
 
         return member_has_right(member, AdminRight.CHANGE_INFO)
 
-    # ----- helpers --------------------------------------------------
-
-        async def _connection_panel(
+    async def _connection_panel(
         self,
         client: Any,
         callback_query: Any,
@@ -318,20 +319,20 @@ class MenuRouter:
         )
 
         if not arguments:
-            await self._answer(client, callback_query, "Expired.", alert=True)
+            await self._answer(client, callback_query, "This panel has expired.", alert=True)
             return
 
         try:
             chat_id = int(arguments[0])
         except ValueError:
-            await self._answer(client, callback_query, "Expired.", alert=True)
+            await self._answer(client, callback_query, "This panel has expired.", alert=True)
             return
 
         actor = getattr(callback_query, "from_user", None)
         message = callback_query.message
 
         if actor is None:
-            await self._answer(client, callback_query, "Expired.", alert=True)
+            await self._answer(client, callback_query, "This panel has expired.", alert=True)
             return
 
         access = await resolve_access(client, chat_id, actor.id)
@@ -351,11 +352,11 @@ class MenuRouter:
         except Exception:
             chat_title = None
 
-        class _Settings:
+        class _RouterSettings:
             callback_secret = self.secret
             telegram_bot_token = self.secret
 
-        settings = _Settings()
+        router_settings = _RouterSettings()
 
         if action == "cdis":
             if self.session_factory is not None:
@@ -368,7 +369,8 @@ class MenuRouter:
             await self._edit(
                 client,
                 message,
-                "**Disconnected**\n\n"
+                "**Disconnected**\n"
+                "\n"
                 f"• **Group:** {chat_title or chat_id}\n"
                 f"• **Chat ID:** `{chat_id}`",
                 None,
@@ -398,7 +400,7 @@ class MenuRouter:
                     chat_title=chat_title,
                     chat_id=chat_id,
                 ),
-                category_keyboard(settings, chat_id),
+                category_keyboard(router_settings, chat_id),
             )
             await self._answer(client, callback_query)
             return
@@ -416,7 +418,53 @@ class MenuRouter:
                 user_name=f"{first} {last}".strip() or "Unknown",
                 user_id=actor.id,
             ),
-            panel_keyboard(settings, chat_id, access),
+            panel_keyboard(router_settings, chat_id, access),
         )
         await self._answer(client, callback_query)
-        
+
+    async def _edit(
+        self,
+        client: Any,
+        message: Any,
+        text: str,
+        markup: Any,
+    ) -> None:
+        try:
+            await client.edit_message_text(
+                message.chat.id,
+                message.id,
+                text,
+                reply_markup=markup,
+            )
+        except Exception:
+            try:
+                await message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+
+    async def _answer(
+        self,
+        client: Any,
+        callback_query: Any,
+        text: str | None = None,
+        *,
+        alert: bool = False,
+    ) -> None:
+        try:
+            await client.answer_callback_query(
+                callback_query.id,
+                text=text,
+                show_alert=alert,
+            )
+        except Exception:
+            pass
+
+    async def _close(self, client: Any, callback_query: Any) -> None:
+        message = callback_query.message
+
+        try:
+            await client.delete_messages(message.chat.id, message.id)
+        except Exception:
+            await self._edit(client, message, "Closed.", None)
+
+        await self._answer(client, callback_query)
