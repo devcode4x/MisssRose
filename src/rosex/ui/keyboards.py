@@ -263,14 +263,14 @@ def start_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Add me to a group",
+                    "˹𝐀ᴅᴅ 𝐌ᴇ 𝐓ᴏ 𝐀 𝐆ʀᴏᴜᴘ˼",
                     url=(
                         f"https://t.me/{bot_username}"
                         "?startgroup=true&admin=change_info+delete_messages"
                         "+restrict_members+invite_users+pin_messages"
                         "+manage_topics"
                     ),
-                    style=STYLE,
+                    style=ButtonStyle.SUCCESS,
                 )
             ]
         )
@@ -279,9 +279,9 @@ def start_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Open the help menu",
+                    "˹𝐎ᴘᴇɴ 𝐇ᴇʟᴘ 𝐌ᴇɴᴜ˼",
                     url=f"https://t.me/{bot_username}?start=help",
-                    style=STYLE,
+                    style=ButtonStyle.PRIMARY,
                 )
             ]
         )
@@ -289,9 +289,9 @@ def start_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Open the help menu",
+                    "˹𝐎ᴘᴇɴ 𝐇ᴇʟᴘ 𝐌ᴇɴᴜ˼",
                     callback_data=encode_callback(secret, "help", "0"),
-                    style=STYLE,
+                    style=ButtonStyle.PRIMARY,
                 )
             ]
         )
@@ -299,14 +299,14 @@ def start_keyboard(
     rows.append(
         [
             InlineKeyboardButton(
-                "Language",
+                "˹𝐋ᴀɴɢᴜᴀɢᴇ˼",
                 callback_data=encode_callback(secret, "lang"),
-                style=STYLE,
+                style=ButtonStyle.DANGER,
             ),
             InlineKeyboardButton(
-                "Close",
+                "˹𝐂ʟᴏsᴇ˼",
                 callback_data=encode_callback(secret, "close"),
-                style=STYLE,
+                style=ButtonStyle.DANGER,
             ),
         ]
     )
@@ -348,7 +348,7 @@ def language_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    "Close",
+                    "˹𝐂ʟᴏsᴇ˼",
                     callback_data=encode_callback(secret, "close"),
                     style=STYLE,
                 )
@@ -397,7 +397,7 @@ def info_keyboard(
     rows.append(
         [
             InlineKeyboardButton(
-                "Close",
+                "˹𝐂ʟᴏsᴇ˼",
                 callback_data=encode_callback(secret, "close"),
                 style=STYLE,
             )
@@ -437,12 +437,12 @@ def page_keyboard(secret: str, page_key: str) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton(
-                    "Help Menu",
+                    "˹𝐇ᴇʟᴘ 𝐌ᴇɴᴜ˼",
                     callback_data=encode_callback(secret, "help", "0"),
                     style=STYLE,
                 ),
                 InlineKeyboardButton(
-                    "Close",
+                    "˹𝐂ʟᴏsᴇ˼",
                     callback_data=encode_callback(secret, "close"),
                     style=STYLE,
                 ),
