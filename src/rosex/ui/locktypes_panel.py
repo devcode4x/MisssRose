@@ -9,16 +9,8 @@ from rosex.services.lock_detection import SUPPORTED_LOCK_TYPES
 from rosex.telegram.callbacks import encode_callback
 
 
-LOCKTYPES_PER_PAGE = 40
 LOCKTYPE_COLUMNS = 1
-
-
-def _pages() -> int:
-    return max(
-        1,
-        (len(SUPPORTED_LOCK_TYPES) + LOCKTYPES_PER_PAGE - 1)
-        // LOCKTYPES_PER_PAGE,
-    )
+STYLE = ButtonStyle.PRIMARY
 
 
 def locktypes_text(
@@ -28,106 +20,64 @@ def locktypes_text(
     active_types: Iterable[str],
 ) -> str:
     active = sorted(set(active_types))
-
-    if active:
-        active_text = ", ".join(f"`{item}`" for item in active)
-    else:
-        active_text = "none"
+    active_text = ", ".join(f"`{item}`" for item in active) if active else "none"
 
     return (
         "**Lock Types**\n"
         "\n"
         f"• **Group:** {chat_title or 'this group'}\n"
         f"• **Chat ID:** `{chat_id}`\n"
-        f"• **Enabled locks:** {active_text}\n"
+        f"• **Enabled locks ({len(active)}/{len(SUPPORTED_LOCK_TYPES)}):** "
+        f"{active_text}\n"
         "\n"
-        "Tap a lock type below to switch it **ON** or **OFF**.\n"
+        "Tap any lock type below to switch it **ON** or **OFF**.\n"
         "\n"
-        "ON means ROSE X will remove matching content. OFF means the type is "
-        "allowed unless another protection module catches it."
+        "**ON** means ROSE X removes matching content. **OFF** means the "
+        "content type is allowed unless another protection catches it.\n"
+        "\n"
+        "Changing locks requires the **Delete Messages** permission."
     )
 
 
 def locktypes_keyboard(
     secret: str,
     *,
+    chat_id: int,
     active_types: Iterable[str],
-    page: int = 0,
 ) -> InlineKeyboardMarkup:
     active = set(active_types)
-    total_pages = _pages()
-    page = min(max(page, 0), total_pages - 1)
-
-    start = page * LOCKTYPES_PER_PAGE
-    visible = SUPPORTED_LOCK_TYPES[start : start + LOCKTYPES_PER_PAGE]
-
     rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
 
-    for index in range(0, len(visible), LOCKTYPE_COLUMNS):
-        row: list[InlineKeyboardButton] = []
+    for lock_type in SUPPORTED_LOCK_TYPES:
+        state = "ON" if lock_type in active else "OFF"
 
-        for lock_type in visible[index : index + LOCKTYPE_COLUMNS]:
-            enabled = lock_type in active
-            label = f"{'ON' if enabled else 'OFF'} · {lock_type}"
-
-            row.append(
-                InlineKeyboardButton(
-                    label,
-                    callback_data=encode_callback(
-                        secret,
-                        "ltog",
-                        str(page),
-                        lock_type,
-                    ),
-                    style=ButtonStyle.PRIMARY,
-                )
+        row.append(
+            InlineKeyboardButton(
+                f"{state} · {lock_type}",
+                callback_data=encode_callback(secret, "ltog", str(chat_id), lock_type),
+                style=STYLE,
             )
+        )
 
+        if len(row) == LOCKTYPE_COLUMNS:
+            rows.append(row)
+            row = []
+
+    if row:
         rows.append(row)
-
-    navigation: list[InlineKeyboardButton] = []
-
-    if total_pages > 1 and page > 0:
-        navigation.append(
-            InlineKeyboardButton(
-                "Previous",
-                callback_data=encode_callback(secret, "ltp", str(page - 1)),
-                style=ButtonStyle.PRIMARY,
-            )
-        )
-
-    if total_pages > 1:
-        navigation.append(
-            InlineKeyboardButton(
-                f"Page {page + 1}/{total_pages}",
-                callback_data=encode_callback(secret, "ltp", str(page)),
-                style=ButtonStyle.PRIMARY,
-            )
-        )
-
-    if total_pages > 1 and page < total_pages - 1:
-        navigation.append(
-            InlineKeyboardButton(
-                "Next",
-                callback_data=encode_callback(secret, "ltp", str(page + 1)),
-                style=ButtonStyle.PRIMARY,
-            )
-        )
-
-    if navigation:
-        rows.append(navigation)
 
     rows.append(
         [
             InlineKeyboardButton(
                 "Refresh",
-                callback_data=encode_callback(secret, "ltp", str(page)),
-                style=ButtonStyle.PRIMARY,
+                callback_data=encode_callback(secret, "ltp", str(chat_id)),
+                style=STYLE,
             ),
             InlineKeyboardButton(
                 "Close",
                 callback_data=encode_callback(secret, "close"),
-                style=ButtonStyle.PRIMARY,
+                style=STYLE,
             ),
         ]
     )
