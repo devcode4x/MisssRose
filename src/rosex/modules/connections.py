@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from rosex.telegram.permissions import is_administrator
 from rosex.telegram.registry import CommandRegistry
-from rosex.ui.buttons import danger_button
-from rosex.ui.connect_panel import panel_keyboard, panel_text, resolve_access
+from rosex.ui.connect_panel import (
+    panel_keyboard,
+    panel_text,
+    resolve_access,
+)
 
-from vekgram.types import InlineKeyboardMarkup
 
 _SOURCE = "https://missrose.org/docs/basics/connections"
 
@@ -18,13 +19,49 @@ def _display_name(user: Any) -> str:
     return f"{first} {last}".strip() or "Unknown"
 
 
-async def _user_is_admin(client: Any, chat_id: int, user_id: int) -> bool:
+def _is_group(chat: Any) -> bool:
+    return "group" in str(getattr(chat, "type", "")).lower()
+
+
+def _identifier(value: str) -> int | str:
+    value = value.strip()
+
+    if value.lstrip("-").isdigit():
+        return int(value)
+
+    return value
+
+
+async def _get_group(client: Any, identifier: int | str) -> Any | None:
+    try:
+        chat = await client.get_chat(identifier)
+    except Exception:
+        return None
+
+    if not _is_group(chat):
+        return None
+
+    return chat
+
+
+async def _user_can_see_group(client: Any, chat_id: int, user_id: int) -> bool:
+    """Allow members, admins and owners to connect.
+
+    Telegram returns a chat-member object for users who are in the group.
+    Left, kicked, banned and missing users are rejected.
+    """
+
     try:
         member = await client.get_chat_member(chat_id, user_id)
     except Exception:
         return False
 
-    return is_administrator(getattr(member, "status", None))
+    status = str(getattr(member, "status", "")).casefold()
+
+    if any(blocked in status for blocked in ("left", "kicked", "banned")):
+        return False
+
+    return bool(status)
 
 
 async def _send_panel(context: Any, chat_id: int, chat_title: str | None) -> None:
@@ -42,153 +79,136 @@ async def _send_panel(context: Any, chat_id: int, chat_title: str | None) -> Non
     )
 
 
+async def _connect_to_chat(context: Any, chat: Any) -> None:
+    if not await _user_can_see_group(context.client, chat.id, context.actor.id):
+        await context.reply(
+            "**Connection declined**\n"
+            "\n"
+            "You must be a member of the target group to open its ROSE X "
+            "command panel.\n"
+            "\n"
+            f"• **Your user ID:** `{context.actor.id}`\n"
+            f"• **Chat ID:** `{chat.id}`"
+        )
+        return
+
+    await context.connection_repository.connect(
+        user_id=context.actor.id,
+        chat_id=chat.id,
+        chat_title=getattr(chat, "title", None),
+    )
+
+    await _send_panel(context, chat.id, getattr(chat, "title", None))
+
+
 def register_connection_commands(registry: CommandRegistry) -> None:
     @registry.command(
         "connect",
         disableable=True,
-        summary="Connect your private chat to a group and open its panel.",
+        summary="Connect your private chat to a group and open its command panel.",
         source=_SOURCE,
     )
     async def connect_command(context: Any) -> None:
         target = context.parsed.arguments.strip()
 
+        if context.actor is None:
+            await context.reply("I could not identify your account.")
+            return
+
         if not context.is_private_message:
-            chat_id = context.message_chat.id
-            chat_title = getattr(context.message_chat, "title", None)
-
             if target:
-                identifier: int | str = (
-                    int(target) if target.lstrip("-").isdigit() else target
-                )
+                chat = await _get_group(context.client, _identifier(target))
 
-                try:
-                    chat = await context.client.get_chat(identifier)
-                except Exception:
+                if chat is None:
                     await context.reply(
-                        "**Chat not found**\n\n"
-                        "Check the ID. Supergroup IDs begin with `-100`."
+                        "**Group not found**\n"
+                        "\n"
+                        "Use a valid group ID or username. Supergroup IDs "
+                        "usually begin with `-100`."
                     )
                     return
+            else:
+                chat = context.message_chat
 
-                if "group" not in str(getattr(chat, "type", "")).lower():
-                    await context.reply("You can only connect to a group.")
-                    return
+            if not _is_group(chat):
+                await context.reply("This command can only connect to a group.")
+                return
 
-                if not await _user_is_admin(
-                    context.client, chat.id, context.actor.id
-                ):
-                    await context.reply(
-                        "Only administrators of that group can connect to it."
-                    )
-                    return
-
-                chat_id = chat.id
-                chat_title = getattr(chat, "title", None)
-
-            if not await _user_is_admin(context.client, chat_id, context.actor.id):
+            if not await _user_can_see_group(context.client, chat.id, context.actor.id):
                 await context.reply(
-                    "**Connection declined**\n\n"
-                    "Only administrators of this group can connect to it.\n\n"
-                    f"**Your user ID:** `{context.actor.id}`"
+                    "**Connection declined**\n"
+                    "\n"
+                    "Only current group members can open this group's ROSE X "
+                    "command panel.\n"
+                    "\n"
+                    f"• **Your user ID:** `{context.actor.id}`\n"
+                    f"• **Chat ID:** `{chat.id}`"
                 )
                 return
 
             await context.connection_repository.connect(
                 user_id=context.actor.id,
-                chat_id=chat_id,
-                chat_title=chat_title,
+                chat_id=chat.id,
+                chat_title=getattr(chat, "title", None),
             )
 
-            username = getattr(context.bot_user, "username", "")
-            keyboard = InlineKeyboardMarkup(
-                [
-                    [
-                        danger_button(
-                            "Open the control panel",
-                            url=(
-                                f"https://t.me/{username}"
-                                f"?start=connect_{chat_id}"
-                            ),
-                        )
-                    ]
-                ]
-            )
-
-            await context.reply(
-                "**Connection ready**\n"
-                "\n"
-                f"• **Group:** {chat_title or chat_id}\n"
-                f"• **Chat ID:** `{chat_id}`\n"
-                f"• **Connected as:** {_display_name(context.actor)} "
-                f"(`{context.actor.id}`)\n"
-                "\n"
-                "Tap the button below to continue privately, where you will "
-                "see every command your rights allow.",
-                reply_markup=keyboard,
-            )
+            await _send_panel(context, chat.id, getattr(chat, "title", None))
             return
 
-        if not target:
-            record = await context.connection_repository.get(context.actor.id)
+        if target:
+            chat = await _get_group(context.client, _identifier(target))
 
-            if record is None:
+            if chat is None:
                 await context.reply(
-                    "**No group selected**\n\n"
-                    "Send the group ID, for example:\n"
-                    "`/connect -1001234567890`\n\n"
-                    "Or run `/connect` inside the group itself."
+                    "**Group not found**\n"
+                    "\n"
+                    "Use a valid group ID or username. Example:\n"
+                    "`/connect -1001234567890`"
                 )
                 return
 
-            if not await _user_is_admin(
-                context.client, record.chat_id, context.actor.id
-            ):
-                await context.connection_repository.disconnect(context.actor.id)
-                await context.reply(
-                    "You are no longer an administrator in that group, so the "
-                    "connection was removed."
-                )
-                return
-
-            await _send_panel(context, record.chat_id, record.chat_title)
+            await _connect_to_chat(context, chat)
             return
 
-        identifier = int(target) if target.lstrip("-").isdigit() else target
+        record = await context.connection_repository.get(context.actor.id)
 
-        try:
-            chat = await context.client.get_chat(identifier)
-        except Exception:
+        if record is None:
             await context.reply(
-                "**Chat not found**\n\n"
-                "Check the ID. Supergroup IDs begin with `-100`."
+                "**No connected group**\n"
+                "\n"
+                "Connect to a group with one of these methods:\n"
+                "\n"
+                "• Run `/connect` inside the group.\n"
+                "• Send `/connect <group_id>` here in private.\n"
+                "\n"
+                "Example:\n"
+                "`/connect -1001234567890`"
             )
             return
 
-        if "group" not in str(getattr(chat, "type", "")).lower():
-            await context.reply("You can only connect to a group.")
-            return
-
-        if not await _user_is_admin(context.client, chat.id, context.actor.id):
+        if not await _user_can_see_group(context.client, record.chat_id, context.actor.id):
+            await context.connection_repository.disconnect(context.actor.id)
             await context.reply(
-                "Only administrators of that group can connect to it."
+                "**Connection removed**\n"
+                "\n"
+                "You are no longer a member of the connected group, so ROSE X "
+                "removed the connection."
             )
             return
 
-        await context.connection_repository.connect(
-            user_id=context.actor.id,
-            chat_id=chat.id,
-            chat_title=getattr(chat, "title", None),
-        )
-
-        await _send_panel(context, chat.id, getattr(chat, "title", None))
+        await _send_panel(context, record.chat_id, record.chat_title)
 
     @registry.command(
         "disconnect",
         private_only=True,
-        summary="Disconnect from the connected group.",
+        summary="Disconnect your private chat from the selected group.",
         source=_SOURCE,
     )
     async def disconnect_command(context: Any) -> None:
+        if context.actor is None:
+            await context.reply("I could not identify your account.")
+            return
+
         record = await context.connection_repository.disconnect(context.actor.id)
 
         if record is None:
@@ -196,7 +216,8 @@ def register_connection_commands(registry: CommandRegistry) -> None:
             return
 
         await context.reply(
-            "**Disconnected**\n\n"
+            "**Disconnected**\n"
+            "\n"
             f"• **Group:** {record.chat_title or record.chat_id}\n"
             f"• **Chat ID:** `{record.chat_id}`"
         )
@@ -204,16 +225,31 @@ def register_connection_commands(registry: CommandRegistry) -> None:
     @registry.command(
         "connection",
         disableable=True,
-        summary="Show your current connection and its command panel.",
+        summary="Show the current connection and permission-based command panel.",
         source=_SOURCE,
     )
     async def connection_command(context: Any) -> None:
+        if context.actor is None:
+            await context.reply("I could not identify your account.")
+            return
+
         record = await context.connection_repository.get(context.actor.id)
 
         if record is None:
             await context.reply(
-                "You are not connected to any group. Use `/connect` inside a "
-                "group, or `/connect <chat id>` here."
+                "**No connected group**\n"
+                "\n"
+                "Use `/connect` inside a group, or send "
+                "`/connect <group_id>` here in private."
+            )
+            return
+
+        if not await _user_can_see_group(context.client, record.chat_id, context.actor.id):
+            await context.connection_repository.disconnect(context.actor.id)
+            await context.reply(
+                "**Connection removed**\n"
+                "\n"
+                "You are no longer a member of that group."
             )
             return
 
@@ -222,26 +258,29 @@ def register_connection_commands(registry: CommandRegistry) -> None:
     @registry.command(
         "reconnect",
         private_only=True,
-        summary="Reconnect to your most recent group.",
+        summary="Reopen the connected group panel.",
         source=_SOURCE,
     )
     async def reconnect_command(context: Any) -> None:
+        if context.actor is None:
+            await context.reply("I could not identify your account.")
+            return
+
         record = await context.connection_repository.get(context.actor.id)
 
         if record is None:
             await context.reply(
-                "There is no previous connection to restore. Use `/connect` "
-                "with a group ID."
+                "There is no previous connection to restore. Use "
+                "`/connect <group_id>` first."
             )
             return
 
-        if not await _user_is_admin(
-            context.client, record.chat_id, context.actor.id
-        ):
+        if not await _user_can_see_group(context.client, record.chat_id, context.actor.id):
             await context.connection_repository.disconnect(context.actor.id)
             await context.reply(
-                "You are no longer an administrator in that group, so the "
-                "connection was removed."
+                "**Connection removed**\n"
+                "\n"
+                "You are no longer a member of that group."
             )
             return
 
