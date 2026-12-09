@@ -337,15 +337,14 @@ class MenuRouter:
 
         access = await resolve_access(client, chat_id, actor.id)
 
-        if not access.is_admin:
+                if access.status.casefold() in {"unknown", "left", "kicked", "banned"}:
             await self._answer(
                 client,
                 callback_query,
-                "You are no longer an administrator in that group.",
+                "You are no longer a member of that group.",
                 alert=True,
             )
             return
-
         try:
             chat = await client.get_chat(chat_id)
             chat_title = getattr(chat, "title", None)
