@@ -75,7 +75,16 @@ class MenuRouter:
                 arguments,
             )
             return
-
+            
+        if action in {"ltog", "ltp"}:
+            await self._locktypes_panel(
+                client,
+                callback_query,
+                action,
+                arguments,
+            )
+            return 
+            
         if action == "soon":
             module = MODULES_BY_KEY.get(arguments[0] if arguments else "")
             text = (
@@ -125,6 +134,134 @@ class MenuRouter:
                     alert=True,
                 )
                 return
+    async def _locktypes_panel(
+        self,
+        client: Any,
+        callback_query: Any,
+        action: str,
+        arguments: tuple[str, ...],
+    ) -> None:
+        from rosex.repositories_automod import LockRepository
+        from rosex.telegram.permissions import member_has_right
+        from rosex.telegram.registry import AdminRight
+        from rosex.ui.locktypes_panel import locktypes_keyboard, locktypes_text
+
+        if self.session_factory is None:
+            await self._answer(
+                client,
+                callback_query,
+                "The lock settings store is unavailable.",
+                alert=True,
+            )
+            return
+
+        message = callback_query.message
+        actor = getattr(callback_query, "from_user", None)
+        chat = getattr(message, "chat", None)
+
+        if chat is None or actor is None:
+            await self._answer(client, callback_query, "Expired.", alert=True)
+            return
+
+        try:
+            member = await client.get_chat_member(chat.id, actor.id)
+        except Exception:
+            await self._answer(
+                client,
+                callback_query,
+                "I could not verify your permissions.",
+                alert=True,
+            )
+            return
+
+        if not member_has_right(member, AdminRight.DELETE_MESSAGES):
+            await self._answer(
+                client,
+                callback_query,
+                "You need Delete Messages permission to change locks.",
+                alert=True,
+            )
+            return
+
+        page = 0
+
+        if arguments and arguments[0].lstrip("-").isdigit():
+            page = max(0, int(arguments[0]))
+
+        toggled: str | None = None
+        enabled_now: bool | None = None
+
+        async with self.session_factory() as session:
+            repository = LockRepository(session)
+
+            if action == "ltog":
+                if len(arguments) < 2:
+                    await self._answer(client, callback_query, "Expired.", alert=True)
+                    return
+
+                page = max(0, int(arguments[0])) if arguments[0].isdigit() else 0
+                lock_type = arguments[1].casefold()
+
+                from rosex.services.lock_detection import SUPPORTED_LOCK_TYPES
+
+                if lock_type not in SUPPORTED_LOCK_TYPES:
+                    await self._answer(
+                        client,
+                        callback_query,
+                        "That lock type is no longer supported.",
+                        alert=True,
+                    )
+                    return
+
+                active = {
+                    record.lock_type
+                    for record in await repository.list_locks(chat.id)
+                }
+
+                if lock_type in active:
+                    await repository.unlock(chat.id, lock_type)
+                    toggled = lock_type
+                    enabled_now = False
+                else:
+                    await repository.set_lock(
+                        chat_id=chat.id,
+                        lock_type=lock_type,
+                        mode="nothing",
+                        mode_seconds=None,
+                        reason=None,
+                    )
+                    toggled = lock_type
+                    enabled_now = True
+
+            records = await repository.list_locks(chat.id)
+            await session.commit()
+
+        active_types = {record.lock_type for record in records}
+
+        await self._edit(
+            client,
+            message,
+            locktypes_text(
+                chat_title=getattr(chat, "title", None),
+                chat_id=chat.id,
+                active_types=active_types,
+            ),
+            locktypes_keyboard(
+                self.secret,
+                active_types=active_types,
+                page=page,
+            ),
+        )
+
+        if toggled is not None:
+            state = "ON" if enabled_now else "OFF"
+            await self._answer(
+                client,
+                callback_query,
+                f"{toggled} is now {state}.",
+            )
+        else:
+            await self._answer(client, callback_query)
 
             await self._edit(
                 client,
