@@ -26,12 +26,16 @@ HANDLED_ACTIONS = frozenset(
         "cp",
         "cc",
         "cdis",
+        "ltog",
+        "ltp",
     }
 )
 
+_NOT_IN_GROUP = {"unknown", "left", "kicked", "banned"}
+
 
 class MenuRouter:
-    """Renders every help, language and connection callback screen."""
+    """Renders Help, language, connection and lock-type callback screens."""
 
     def __init__(
         self,
@@ -68,23 +72,13 @@ class MenuRouter:
             return
 
         if action in {"cp", "cc", "cdis"}:
-            await self._connection_panel(
-                client,
-                callback_query,
-                action,
-                arguments,
-            )
+            await self._connection_panel(client, callback_query, action, arguments)
             return
-            
+
         if action in {"ltog", "ltp"}:
-            await self._locktypes_panel(
-                client,
-                callback_query,
-                action,
-                arguments,
-            )
-            return 
-            
+            await self._locktypes_panel(client, callback_query, action, arguments)
+            return
+
         if action == "soon":
             module = MODULES_BY_KEY.get(arguments[0] if arguments else "")
             text = (
@@ -134,134 +128,6 @@ class MenuRouter:
                     alert=True,
                 )
                 return
-    async def _locktypes_panel(
-        self,
-        client: Any,
-        callback_query: Any,
-        action: str,
-        arguments: tuple[str, ...],
-    ) -> None:
-        from rosex.repositories_automod import LockRepository
-        from rosex.telegram.permissions import member_has_right
-        from rosex.telegram.registry import AdminRight
-        from rosex.ui.locktypes_panel import locktypes_keyboard, locktypes_text
-
-        if self.session_factory is None:
-            await self._answer(
-                client,
-                callback_query,
-                "The lock settings store is unavailable.",
-                alert=True,
-            )
-            return
-
-        message = callback_query.message
-        actor = getattr(callback_query, "from_user", None)
-        chat = getattr(message, "chat", None)
-
-        if chat is None or actor is None:
-            await self._answer(client, callback_query, "Expired.", alert=True)
-            return
-
-        try:
-            member = await client.get_chat_member(chat.id, actor.id)
-        except Exception:
-            await self._answer(
-                client,
-                callback_query,
-                "I could not verify your permissions.",
-                alert=True,
-            )
-            return
-
-        if not member_has_right(member, AdminRight.DELETE_MESSAGES):
-            await self._answer(
-                client,
-                callback_query,
-                "You need Delete Messages permission to change locks.",
-                alert=True,
-            )
-            return
-
-        page = 0
-
-        if arguments and arguments[0].lstrip("-").isdigit():
-            page = max(0, int(arguments[0]))
-
-        toggled: str | None = None
-        enabled_now: bool | None = None
-
-        async with self.session_factory() as session:
-            repository = LockRepository(session)
-
-            if action == "ltog":
-                if len(arguments) < 2:
-                    await self._answer(client, callback_query, "Expired.", alert=True)
-                    return
-
-                page = max(0, int(arguments[0])) if arguments[0].isdigit() else 0
-                lock_type = arguments[1].casefold()
-
-                from rosex.services.lock_detection import SUPPORTED_LOCK_TYPES
-
-                if lock_type not in SUPPORTED_LOCK_TYPES:
-                    await self._answer(
-                        client,
-                        callback_query,
-                        "That lock type is no longer supported.",
-                        alert=True,
-                    )
-                    return
-
-                active = {
-                    record.lock_type
-                    for record in await repository.list_locks(chat.id)
-                }
-
-                if lock_type in active:
-                    await repository.unlock(chat.id, lock_type)
-                    toggled = lock_type
-                    enabled_now = False
-                else:
-                    await repository.set_lock(
-                        chat_id=chat.id,
-                        lock_type=lock_type,
-                        mode="nothing",
-                        mode_seconds=None,
-                        reason=None,
-                    )
-                    toggled = lock_type
-                    enabled_now = True
-
-            records = await repository.list_locks(chat.id)
-            await session.commit()
-
-        active_types = {record.lock_type for record in records}
-
-        await self._edit(
-            client,
-            message,
-            locktypes_text(
-                chat_title=getattr(chat, "title", None),
-                chat_id=chat.id,
-                active_types=active_types,
-            ),
-            locktypes_keyboard(
-                self.secret,
-                active_types=active_types,
-                page=page,
-            ),
-        )
-
-        if toggled is not None:
-            state = "ON" if enabled_now else "OFF"
-            await self._answer(
-                client,
-                callback_query,
-                f"{toggled} is now {state}.",
-            )
-        else:
-            await self._answer(client, callback_query)
 
             await self._edit(
                 client,
@@ -305,16 +171,20 @@ class MenuRouter:
             )
             return
 
-    async def _show_language_menu(
-        self,
-        client: Any,
-        callback_query: Any,
-    ) -> None:
+        await self._answer(
+            client,
+            callback_query,
+            "This button is no longer supported. Please reopen the menu.",
+            alert=True,
+        )
+
+    # ----- language -----
+
+    async def _show_language_menu(self, client: Any, callback_query: Any) -> None:
         from rosex.modules.languages import LANGUAGES
 
         message = callback_query.message
-        chat_id = message.chat.id
-        current = await self._current_language(chat_id)
+        current = await self._current_language(message.chat.id)
         can_change = await self._can_change_language(client, callback_query)
 
         await self._edit(
@@ -331,12 +201,7 @@ class MenuRouter:
         )
         await self._answer(client, callback_query)
 
-    async def _set_language(
-        self,
-        client: Any,
-        callback_query: Any,
-        code: str,
-    ) -> None:
+    async def _set_language(self, client: Any, callback_query: Any, code: str) -> None:
         from rosex.modules.languages import LANGUAGES
 
         if code not in LANGUAGES:
@@ -381,7 +246,6 @@ class MenuRouter:
             await session.commit()
 
         actor = getattr(callback_query, "from_user", None)
-        actor_name = getattr(actor, "first_name", None)
 
         await self._edit(
             client,
@@ -390,15 +254,11 @@ class MenuRouter:
                 code,
                 LANGUAGES[code],
                 getattr(message.chat, "title", None),
-                actor_name,
+                getattr(actor, "first_name", None),
             ),
             keyboards.language_keyboard(self.secret, LANGUAGES, code),
         )
-        await self._answer(
-            client,
-            callback_query,
-            f"Language set to {LANGUAGES[code]}.",
-        )
+        await self._answer(client, callback_query, f"Language set to {LANGUAGES[code]}.")
 
     async def _current_language(self, chat_id: int) -> str:
         if self.session_factory is None:
@@ -412,16 +272,10 @@ class MenuRouter:
             await session.commit()
             return getattr(settings_row, "language_code", "EN-GB") or "EN-GB"
 
-    async def _can_change_language(
-        self,
-        client: Any,
-        callback_query: Any,
-    ) -> bool:
-        message = callback_query.message
-        chat = message.chat
-        chat_type = str(getattr(chat, "type", "")).lower()
+    async def _can_change_language(self, client: Any, callback_query: Any) -> bool:
+        chat = callback_query.message.chat
 
-        if "private" in chat_type:
+        if "private" in str(getattr(chat, "type", "")).lower():
             return True
 
         actor = getattr(callback_query, "from_user", None)
@@ -439,6 +293,8 @@ class MenuRouter:
 
         return member_has_right(member, AdminRight.CHANGE_INFO)
 
+    # ----- connection panel -----
+
     async def _connection_panel(
         self,
         client: Any,
@@ -455,7 +311,10 @@ class MenuRouter:
             resolve_access,
         )
 
-        if not arguments:
+        actor = getattr(callback_query, "from_user", None)
+        message = callback_query.message
+
+        if not arguments or actor is None:
             await self._answer(client, callback_query, "This panel has expired.", alert=True)
             return
 
@@ -465,16 +324,9 @@ class MenuRouter:
             await self._answer(client, callback_query, "This panel has expired.", alert=True)
             return
 
-        actor = getattr(callback_query, "from_user", None)
-        message = callback_query.message
-
-        if actor is None:
-            await self._answer(client, callback_query, "This panel has expired.", alert=True)
-            return
-
         access = await resolve_access(client, chat_id, actor.id)
 
-                if access.status.casefold() in {"unknown", "left", "kicked", "banned"}:
+        if access.status.casefold() in _NOT_IN_GROUP:
             await self._answer(
                 client,
                 callback_query,
@@ -482,17 +334,14 @@ class MenuRouter:
                 alert=True,
             )
             return
+
         try:
             chat = await client.get_chat(chat_id)
             chat_title = getattr(chat, "title", None)
         except Exception:
             chat_title = None
 
-        class _RouterSettings:
-            callback_secret = self.secret
-            telegram_bot_token = self.secret
-
-        router_settings = _RouterSettings()
+        router_settings = _RouterSettings(self.secret)
 
         if action == "cdis":
             if self.session_factory is not None:
@@ -515,8 +364,7 @@ class MenuRouter:
             return
 
         if action == "cc":
-            key = arguments[1] if len(arguments) > 1 else ""
-            category = CATEGORIES_BY_KEY.get(key)
+            category = CATEGORIES_BY_KEY.get(arguments[1] if len(arguments) > 1 else "")
 
             if category is None:
                 await self._answer(
@@ -558,13 +406,137 @@ class MenuRouter:
         )
         await self._answer(client, callback_query)
 
-    async def _edit(
+    # ----- lock types panel -----
+
+    async def _locktypes_panel(
         self,
         client: Any,
-        message: Any,
-        text: str,
-        markup: Any,
+        callback_query: Any,
+        action: str,
+        arguments: tuple[str, ...],
     ) -> None:
+        from rosex.repositories_automod import LockRepository
+        from rosex.services.lock_detection import SUPPORTED_LOCK_TYPES
+        from rosex.telegram.permissions import member_has_right
+        from rosex.telegram.registry import AdminRight
+        from rosex.ui.locktypes_panel import locktypes_keyboard, locktypes_text
+
+        actor = getattr(callback_query, "from_user", None)
+        message = callback_query.message
+
+        if self.session_factory is None:
+            await self._answer(
+                client,
+                callback_query,
+                "The lock settings store is unavailable.",
+                alert=True,
+            )
+            return
+
+        if not arguments or actor is None:
+            await self._answer(client, callback_query, "This panel has expired.", alert=True)
+            return
+
+        try:
+            chat_id = int(arguments[0])
+        except ValueError:
+            await self._answer(client, callback_query, "This panel has expired.", alert=True)
+            return
+
+        toggled: str | None = None
+        enabled_now = False
+
+        if action == "ltog":
+            lock_type = arguments[1].casefold() if len(arguments) > 1 else ""
+
+            if lock_type not in SUPPORTED_LOCK_TYPES:
+                await self._answer(
+                    client,
+                    callback_query,
+                    "That lock type is no longer supported.",
+                    alert=True,
+                )
+                return
+
+            try:
+                member = await client.get_chat_member(chat_id, actor.id)
+            except Exception:
+                await self._answer(
+                    client,
+                    callback_query,
+                    "I could not verify your permissions.",
+                    alert=True,
+                )
+                return
+
+            if not member_has_right(member, AdminRight.DELETE_MESSAGES):
+                await self._answer(
+                    client,
+                    callback_query,
+                    "You need the Delete Messages permission to change locks.",
+                    alert=True,
+                )
+                return
+
+            toggled = lock_type
+
+        async with self.session_factory() as session:
+            repository = LockRepository(session)
+
+            if toggled is not None:
+                active = {record.lock_type for record in await repository.list_locks(chat_id)}
+
+                if toggled in active:
+                    await repository.unlock(chat_id, toggled)
+                    enabled_now = False
+                else:
+                    await repository.set_lock(
+                        chat_id=chat_id,
+                        lock_type=toggled,
+                        mode="nothing",
+                        mode_seconds=None,
+                        reason=None,
+                    )
+                    enabled_now = True
+
+            records = await repository.list_locks(chat_id)
+            await session.commit()
+
+        active_types = {record.lock_type for record in records}
+
+        try:
+            chat = await client.get_chat(chat_id)
+            chat_title = getattr(chat, "title", None)
+        except Exception:
+            chat_title = None
+
+        await self._edit(
+            client,
+            message,
+            locktypes_text(
+                chat_title=chat_title,
+                chat_id=chat_id,
+                active_types=active_types,
+            ),
+            locktypes_keyboard(
+                self.secret,
+                chat_id=chat_id,
+                active_types=active_types,
+            ),
+        )
+
+        if toggled is not None:
+            await self._answer(
+                client,
+                callback_query,
+                f"{toggled} is now {'ON' if enabled_now else 'OFF'}.",
+            )
+        else:
+            await self._answer(client, callback_query, "Refreshed.")
+
+    # ----- helpers -----
+
+    async def _edit(self, client: Any, message: Any, text: str, markup: Any) -> None:
         try:
             await client.edit_message_text(
                 message.chat.id,
@@ -604,3 +576,11 @@ class MenuRouter:
             await self._edit(client, message, "Closed.", None)
 
         await self._answer(client, callback_query)
+
+
+class _RouterSettings:
+    """Lets panel builders that expect a settings object reuse the router secret."""
+
+    def __init__(self, secret: str) -> None:
+        self.callback_secret = secret
+        self.telegram_bot_token = secret
