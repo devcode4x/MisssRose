@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from rosex.modules.languages import callback_secret
+from rosex.ui.locktypes_panel import locktypes_keyboard, locktypes_text
 from rosex.repositories_automod import LockRepository
 from rosex.services.action_modes import parse_mode_tokens
 from rosex.services.automod_actions import apply_action
@@ -41,14 +43,29 @@ def _split_lock_arguments(arguments: str) -> tuple[list[str], str | None, tuple[
 
 
 def register_lock_commands(registry: CommandRegistry) -> None:
-    @registry.command(
-        "locks",
-        required_right=AdminRight.CHANGE_INFO,
+        @registry.command(
+        "locktypes",
         group_only=True,
-        supports_connection=True,
-        summary="Show active locks or every lock status.",
+        disableable=True,
+        summary="Show supported lock types with inline ON/OFF switches.",
         source=_SOURCE,
     )
+    async def locktypes_command(context: Any) -> None:
+        records = await _repo(context).list_locks(context.chat_id)
+        active_types = {record.lock_type for record in records}
+
+        await context.reply(
+            locktypes_text(
+                chat_title=getattr(context.chat, "title", None),
+                chat_id=context.chat_id,
+                active_types=active_types,
+            ),
+            reply_markup=locktypes_keyboard(
+                callback_secret(context.settings),
+                active_types=active_types,
+                page=0,
+            ),
+        )
     async def locks_command(context: Any) -> None:
         records = await _repo(context).list_locks(context.chat_id)
         full = context.parsed.arguments.strip().casefold() == "list"
